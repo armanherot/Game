@@ -274,8 +274,7 @@ function patchAppGradle() {
 
   // Support optional release signing via environment variables in GitHub Actions
   if (!gradle.includes('ANDROID_KEYSTORE_PATH')) {
-    const signingBlock = `
-    signingConfigs {
+    const signingBlock = `    signingConfigs {
         release {
             def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (ksPath && file(ksPath).exists()) {
@@ -286,12 +285,15 @@ function patchAppGradle() {
             }
         }
     }
+
 `;
-    gradle = gradle.replace(/buildTypes\s*\{/, `${signingBlock}\n    buildTypes {`);
+    // Update buildTypes.release first before prepending signingConfigs to avoid matching signingConfigs.release
     gradle = gradle.replace(
-      /release\s*\{([\s\S]*?)minifyEnabled\s+\w+/,
-      (m, inner) => `release {${inner}minifyEnabled false\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }`,
+      /buildTypes\s*\{([\s\S]*?)release\s*\{([\s\S]*?)minifyEnabled\s+\w+/,
+      (m, beforeRelease, inner) =>
+        `buildTypes {${beforeRelease}release {${inner}minifyEnabled false\n            if (System.getenv("ANDROID_KEYSTORE_PATH")) {\n                signingConfig signingConfigs.release\n            }`,
     );
+    gradle = gradle.replace(/buildTypes\s*\{/, `${signingBlock}    buildTypes {`);
   }
 
   // Allow CI to pass dynamic versionCode / versionName
