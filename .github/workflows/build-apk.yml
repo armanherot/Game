@@ -64,9 +64,9 @@ jobs:
       - name: Install dependensi web
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund --legacy-peer-deps
           else
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
       - name: Cek TypeScript
@@ -79,7 +79,7 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor 7 (Android wrapper)
-        run: npm install --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Siapkan proyek native Android
         env:
@@ -87,9 +87,9 @@ jobs:
           ANDROID_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0.0' }}
         run: |
           if [ ! -d android ]; then
-            npx cap add android
+            npx --no-install cap add android
           fi
-          npx cap sync android
+          npx --no-install cap sync android
           node scripts/prepare-android.mjs
 
       - name: Beri izin eksekusi gradlew
