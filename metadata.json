@@ -1,0 +1,6 @@
+{
+  "name": "Takhta Benih",
+  "description": "Game sandbox membangun kerajaan di peta prosedural tak terbatas berbasis seed dengan NPC bermemori, gelembung dialog, event berkala, dan ekonomi pasar dinamis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
