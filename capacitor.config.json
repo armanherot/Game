@@ -1,0 +1,17 @@
+{
+  "appId": "id.takhtabenih.sandbox",
+  "appName": "Takhta Benih",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#26536b",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 0,
+      "backgroundColor": "#243326"
+    }
+  }
+}

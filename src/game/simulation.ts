@@ -393,7 +393,7 @@ export class KingdomEngine {
     this.emitSnapshot(true);
   }
 
-  public saveWorld(): boolean {
+  public saveWorld(silent = false): boolean {
     try {
       const modifiedTiles: WorldSaveData['modifiedTiles'] = [];
       for (const key of this.modifiedKeys) {
@@ -435,7 +435,9 @@ export class KingdomEngine {
         zoom: this.zoom,
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(data));
-      this.showToast('Dunia berhasil disimpan');
+      if (!silent) {
+        this.showToast('Dunia berhasil disimpan');
+      }
       return true;
     } catch {
       return false;
@@ -2074,7 +2076,7 @@ export class KingdomEngine {
       this.saveTimer += clamped;
       if (this.saveTimer >= 25) {
         this.saveTimer = 0;
-        this.saveWorld();
+        this.saveWorld(true);
       }
     }
 

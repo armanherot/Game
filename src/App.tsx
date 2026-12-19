@@ -5,18 +5,30 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { sfx } from './game/audio';
 import { clearRendererCache, renderKingdom, renderPalaceInterior, screenToPalaceRoom } from './game/renderer';
 import { KingdomEngine } from './game/simulation';
-import { ActiveDrawer, HudSnapshot } from './game/types';
+import { ActiveDrawer, HudSnapshot, TILE_PX } from './game/types';
 
 const LOADING_TIPS = [
-  'Tip: Klik warga untuk memberinya pekerjaan seperti merajut, menambang, atau memasak.',
+  'Tip: Ketuk warga untuk memberinya pekerjaan seperti merajut, menambang, atau memasak.',
   'Tip: Bangun dua bangunan bersebelahan untuk menggabungkannya secara prosedural.',
   'Tip: Gunakan alat Bongkar (X) untuk merapikan gubuk liar dan jalan tanah warga.',
+  'Tip: Cubit layar dengan dua jari untuk memperbesar atau memperkecil peta.',
   'Tip: Harga Pasar Dinamis naik saat permintaan warga atau kafilah meningkat.',
 ];
+
+function getViewportSize(): { w: number; h: number } {
+  const vv = window.visualViewport;
+  return {
+    w: Math.max(1, Math.round(vv?.width || window.innerWidth)),
+    h: Math.max(1, Math.round(vv?.height || window.innerHeight)),
+  };
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<KingdomEngine | null>(null);
+  const lowQualityRef = useRef(false);
+  const historyGuardedRef = useRef(false);
+  const runStagedLoadRef = useRef<(mode: 'new' | 'continue', seed?: string) => void>(() => {});
   const [snap, setSnap] = useState<HudSnapshot | null>(null);
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
   const drawerRef = useRef<ActiveDrawer>('none');
@@ -41,7 +53,7 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!engine) return;
     const tip = LOADING_TIPS[Math.floor(Math.random() * LOADING_TIPS.length)];
-    const targetSeed = seed || engine.seed;
+    const targetSeed = (seed || engine.seed).trim().toUpperCase().slice(0, 18) || engine.seed;
     setDrawer('none');
     setLoading({ active: true, progress: 8, stage: 'Menyiapkan data dunia & seed...', seed: targetSeed, tip });
 
@@ -49,58 +61,77 @@ export default function App() {
     const pause = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
     (async () => {
-      await nextFrame();
-      // Step 1: Load or generate base world state in RAM
-      if (mode === 'continue') {
-        engine.loadWorld();
-      } else {
-        engine.initNewWorld(targetSeed, true);
-      }
-      engine.mode = 'PAUSED';
-      setLoading((s) => ({ ...s, progress: 28, seed: engine.seed, stage: 'Memuat peta & bioma awal...' }));
-      await pause(120);
-
-      // Step 2: Pre-warm surrounding infinite chunks across frames (mobile-friendly!)
-      const chunkCoords: Array<[number, number]> = [];
-      for (let cx = -2; cx <= 2; cx++) {
-        for (let cy = -2; cy <= 2; cy++) {
-          chunkCoords.push([cx, cy]);
+      try {
+        await nextFrame();
+        // Step 1: Load or generate base world state in RAM
+        if (mode === 'continue') {
+          const ok = engine.loadWorld();
+          if (!ok) {
+            engine.initNewWorld(targetSeed, true);
+          }
+        } else {
+          engine.initNewWorld(targetSeed, true);
         }
-      }
-      for (let i = 0; i < chunkCoords.length; i++) {
-        const [cx, cy] = chunkCoords[i];
-        engine.warmChunkSlice(cx, cy);
-        if (i % 4 === 0) {
-          const pct = 28 + Math.round(((i + 1) / chunkCoords.length) * 34);
-          setLoading((s) => ({ ...s, progress: pct, stage: 'Menyusun medan & sumber daya...' }));
-          await nextFrame();
+        engine.mode = 'PAUSED';
+        setLoading((s) => ({ ...s, progress: 28, seed: engine.seed, stage: 'Memuat peta & bioma awal...' }));
+        await pause(100);
+
+        // Step 2: Pre-warm surrounding infinite chunks across frames (mobile-friendly)
+        const chunkCoords: Array<[number, number]> = [];
+        for (let cx = -2; cx <= 2; cx++) {
+          for (let cy = -2; cy <= 2; cy++) {
+            chunkCoords.push([cx, cy]);
+          }
         }
-      }
-
-      // Step 3: Warm up audio context
-      sfx.unlock();
-      setLoading((s) => ({ ...s, progress: 74, stage: 'Menyiapkan efek audio & suara...' }));
-      await pause(130);
-
-      // Step 4: Pre-render initial frame into canvas memory
-      if (canvas) {
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (ctx) {
-          renderKingdom(ctx, engine, window.innerWidth, window.innerHeight);
+        for (let i = 0; i < chunkCoords.length; i++) {
+          const [cx, cy] = chunkCoords[i];
+          engine.warmChunkSlice(cx, cy);
+          if (i % 4 === 0) {
+            const pct = 28 + Math.round(((i + 1) / chunkCoords.length) * 34);
+            setLoading((s) => ({ ...s, progress: pct, stage: 'Menyusun medan & sumber daya...' }));
+            await nextFrame();
+          }
         }
-      }
-      setLoading((s) => ({ ...s, progress: 92, stage: 'Mengaktifkan warga & pasar dinamis...' }));
-      await pause(150);
 
-      engine.mode = 'PLAYING';
-      // Push a history guard so Android Back button opens Pause instead of closing the app
-      window.history.pushState({ takhtaGuard: true }, '');
-      engine.emitSnapshot(true);
-      setLoading((s) => ({ ...s, progress: 100, stage: 'Siap dimainkan!' }));
-      await pause(180);
-      setLoading((s) => ({ ...s, active: false }));
+        // Step 3: Warm up audio context safely
+        sfx.unlock();
+        setLoading((s) => ({ ...s, progress: 74, stage: 'Menyiapkan efek audio & suara...' }));
+        await pause(100);
+
+        // Step 4: Pre-render initial frame into canvas memory
+        if (canvas) {
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (ctx) {
+            const { w, h } = getViewportSize();
+            renderKingdom(ctx, engine, w, h, lowQualityRef.current);
+          }
+        }
+        setLoading((s) => ({ ...s, progress: 92, stage: 'Mengaktifkan warga & pasar dinamis...' }));
+        await pause(120);
+
+        engine.mode = 'PLAYING';
+        // Push one history guard so browser/Android Back opens Pause instead of closing the app
+        if (!historyGuardedRef.current) {
+          try {
+            window.history.pushState({ takhtaGuard: true }, '');
+            historyGuardedRef.current = true;
+          } catch {
+            // Ignore restricted WebView history errors
+          }
+        }
+        engine.emitSnapshot(true);
+        setLoading((s) => ({ ...s, progress: 100, stage: 'Siap dimainkan!' }));
+        await pause(140);
+      } catch {
+        engine.mode = 'PLAYING';
+        engine.emitSnapshot(true);
+      } finally {
+        setLoading((s) => ({ ...s, active: false }));
+      }
     })();
   };
+
+  runStagedLoadRef.current = runStagedLoad;
 
   useEffect(() => {
     const engine = new KingdomEngine((nextSnap) => {
@@ -119,17 +150,18 @@ export default function App() {
       (window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768);
     let dprCap = isMobile ? 1.5 : 2;
     let lowQuality = isMobile;
+    lowQualityRef.current = lowQuality;
     let avgFrameMs = 16.7;
     let rafId = 0;
+    let orientTimer: ReturnType<typeof setTimeout> | null = null;
     let lastTs = performance.now();
     let lastDrawTs = 0;
-    const MIN_FRAME_INTERVAL_MS = 15.5; // Caps 90/120Hz phones smoothly at ~60fps to avoid thermal throttling
+    const MIN_FRAME_INTERVAL_MS = 15.5; // Smoothly caps 90/120Hz phones at ~60fps to prevent throttling
     const heldKeys = new Set<string>();
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const { w, h } = getViewportSize();
       canvas.width = Math.max(1, Math.floor(w * dpr));
       canvas.height = Math.max(1, Math.floor(h * dpr));
       canvas.style.width = `${w}px`;
@@ -138,70 +170,164 @@ export default function App() {
       clearRendererCache();
     };
     resize();
-    window.addEventListener('resize', resize);
 
-    // Drag-to-pan vs click detection
+    const onOrientationChange = () => {
+      if (orientTimer) clearTimeout(orientTimer);
+      orientTimer = setTimeout(resize, 160);
+    };
+
+    window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', onOrientationChange);
+    window.visualViewport?.addEventListener('resize', resize);
+
+    // Multi-touch pointer tracker (supports tap, 1-finger drag pan, and 2-finger pinch zoom)
+    const activePointers = new Map<number, { x: number; y: number }>();
     let dragging = false;
-    let pointerDown = false;
+    let pinching = false;
     let startX = 0;
     let startY = 0;
     let lastX = 0;
     let lastY = 0;
+    let lastPinchDist = 0;
+    let lastPinchMidX = 0;
+    let lastPinchMidY = 0;
+
+    const getPinchMetrics = () => {
+      const pts = Array.from(activePointers.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      return {
+        dist: Math.max(1, Math.hypot(dx, dy)),
+        midX: (pts[0].x + pts[1].x) * 0.5,
+        midY: (pts[0].y + pts[1].y) * 0.5,
+      };
+    };
+
+    const resetPointers = () => {
+      activePointers.clear();
+      dragging = false;
+      pinching = false;
+      lastPinchDist = 0;
+    };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (engine.mode !== 'PLAYING' || e.button !== 0) return;
-      pointerDown = true;
-      dragging = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      sfx.unlock();
+      if (engine.mode !== 'PLAYING') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture errors on older WebViews
+      }
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        dragging = false;
+        pinching = false;
+        startX = e.clientX;
+        startY = e.clientY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+      } else if (activePointers.size === 2) {
+        pinching = true;
+        dragging = true;
+        const m = getPinchMetrics();
+        lastPinchDist = m.dist;
+        lastPinchMidX = m.midX;
+        lastPinchMidY = m.midY;
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const { w, h } = getViewportSize();
       const world = engine.screenToWorld(e.clientX, e.clientY, w, h);
       engine.hoverTile = { x: Math.floor(world.wx), y: Math.floor(world.wy) };
 
-      if (!pointerDown || engine.mode !== 'PLAYING') return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      if (!dragging && Math.hypot(e.clientX - startX, e.clientY - startY) > 6) {
+      if (!activePointers.has(e.pointerId) || engine.mode !== 'PLAYING') return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size >= 2 && engine.viewMode === 'world') {
+        pinching = true;
         dragging = true;
+        const m = getPinchMetrics();
+        if (lastPinchDist > 0) {
+          const prevScale = TILE_PX * engine.zoom;
+          const midWorldX = (m.midX - w / 2) / prevScale + engine.camX;
+          const midWorldY = (m.midY - h / 2) / prevScale + engine.camY;
+
+          const ratio = m.dist / lastPinchDist;
+          engine.zoom = Math.max(0.58, Math.min(2.15, engine.zoom * ratio));
+
+          const nextScale = TILE_PX * engine.zoom;
+          // Anchor pinch point and allow simultaneous two-finger pan
+          engine.camX = midWorldX - (m.midX - w / 2) / nextScale - (m.midX - lastPinchMidX) / nextScale;
+          engine.camY = midWorldY - (m.midY - h / 2) / nextScale - (m.midY - lastPinchMidY) / nextScale;
+        }
+        lastPinchDist = m.dist;
+        lastPinchMidX = m.midX;
+        lastPinchMidY = m.midY;
+        return;
       }
-      if (dragging && engine.viewMode === 'world') {
-        const scale = 40 * engine.zoom;
-        engine.camX -= dx / scale;
-        engine.camY -= dy / scale;
+
+      if (activePointers.size === 1 && !pinching) {
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        if (!dragging && Math.hypot(e.clientX - startX, e.clientY - startY) > 7) {
+          dragging = true;
+        }
+        if (dragging && engine.viewMode === 'world') {
+          const scale = TILE_PX * engine.zoom;
+          engine.camX -= dx / scale;
+          engine.camY -= dy / scale;
+        }
+        lastX = e.clientX;
+        lastY = e.clientY;
       }
-      lastX = e.clientX;
-      lastY = e.clientY;
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!pointerDown) return;
-      pointerDown = false;
-      if (!dragging && engine.mode === 'PLAYING') {
-        const w = window.innerWidth;
-        const h = window.innerHeight;
-        if (engine.viewMode === 'palace') {
-          const room = screenToPalaceRoom(e.clientX, e.clientY, w, h);
-          const hit = engine.handlePalaceClick(room.rx, room.ry);
-          if (hit) setDrawer('npc');
-        } else {
-          const world = engine.screenToWorld(e.clientX, e.clientY, w, h);
-          let clickedNpc = false;
-          if (engine.activeToolMode === 'inspect') {
-            clickedNpc = engine.npcs.some((n) => Math.hypot(n.x - world.wx, n.y - world.wy + 0.15) < 0.65);
-          }
-          engine.handleWorldClick(Math.floor(world.wx), Math.floor(world.wy), world.wx, world.wy);
-          if (clickedNpc && engine.selectedNpcId) {
-            setDrawer('npc');
+      if (!activePointers.has(e.pointerId)) return;
+      const wasOnlyPointer = activePointers.size === 1;
+      activePointers.delete(e.pointerId);
+
+      if (activePointers.size === 0) {
+        if (wasOnlyPointer && !dragging && !pinching && engine.mode === 'PLAYING') {
+          const { w, h } = getViewportSize();
+          if (engine.viewMode === 'palace') {
+            const room = screenToPalaceRoom(e.clientX, e.clientY, w, h);
+            const hit = engine.handlePalaceClick(room.rx, room.ry);
+            if (hit) setDrawer('npc');
+          } else {
+            const world = engine.screenToWorld(e.clientX, e.clientY, w, h);
+            let clickedNpc = false;
+            if (engine.activeToolMode === 'inspect') {
+              clickedNpc = engine.npcs.some((n) => Math.hypot(n.x - world.wx, n.y - world.wy + 0.15) < 0.7);
+            }
+            engine.handleWorldClick(Math.floor(world.wx), Math.floor(world.wy), world.wx, world.wy);
+            if (clickedNpc && engine.selectedNpcId) {
+              setDrawer('npc');
+            }
           }
         }
+        dragging = false;
+        pinching = false;
+        lastPinchDist = 0;
+      } else if (activePointers.size === 1) {
+        const remaining = Array.from(activePointers.values())[0];
+        lastX = remaining.x;
+        lastY = remaining.y;
+        lastPinchDist = 0;
+        // Keep pinching=true until all fingers lift so releasing 2nd finger won't accidentally build
       }
-      dragging = false;
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 0) {
+        dragging = false;
+        pinching = false;
+        lastPinchDist = 0;
+      }
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -211,6 +337,17 @@ export default function App() {
       engine.zoom = Math.max(0.58, Math.min(2.15, engine.zoom * factor));
     };
 
+    const handleBackPress = () => {
+      if (engine.mode === 'TITLE_MENU') return;
+      if (drawerRef.current !== 'none') {
+        setDrawer('none');
+      } else if (engine.viewMode === 'palace') {
+        engine.exitPalace();
+      } else if (engine.mode === 'PLAYING' || engine.mode === 'PAUSED') {
+        engine.togglePause();
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -218,18 +355,12 @@ export default function App() {
       const k = e.key.toLowerCase();
       if (engine.mode === 'TITLE_MENU' && (k === 'enter' || k === ' ')) {
         e.preventDefault();
-        engine.startFromTitle();
+        runStagedLoadRef.current('new', engine.seed);
         return;
       }
       if (k === 'escape') {
         e.preventDefault();
-        if (drawerRef.current !== 'none') {
-          setDrawer('none');
-        } else if (engine.viewMode === 'palace') {
-          engine.exitPalace();
-        } else if (engine.mode === 'PLAYING' || engine.mode === 'PAUSED') {
-          engine.togglePause();
-        }
+        handleBackPress();
         return;
       }
       heldKeys.add(k);
@@ -252,32 +383,34 @@ export default function App() {
 
     const onBlur = () => {
       heldKeys.clear();
-      pointerDown = false;
-      dragging = false;
+      resetPointers();
     };
 
     const onPopState = () => {
       if (engine.mode === 'TITLE_MENU') return;
-      if (drawerRef.current !== 'none') {
-        setDrawer('none');
-      } else if (engine.viewMode === 'palace') {
-        engine.exitPalace();
-      } else if (engine.mode === 'PLAYING') {
-        engine.togglePause();
-      } else if (engine.mode === 'PAUSED') {
-        engine.togglePause();
+      handleBackPress();
+      try {
+        window.history.pushState({ takhtaGuard: true }, '');
+      } catch {
+        // Ignore restricted WebView history errors
       }
-      window.history.pushState({ takhtaGuard: true }, '');
+    };
+
+    const onNativeBack = () => {
+      handleBackPress();
     };
 
     const onVisibilityChange = () => {
       if (document.hidden) {
         heldKeys.clear();
-        pointerDown = false;
-        dragging = false;
+        resetPointers();
+        if (engine.mode === 'PLAYING' || engine.mode === 'PAUSED') {
+          engine.saveWorld(true);
+        }
         sfx.suspend();
       } else {
         lastTs = performance.now();
+        lastDrawTs = 0;
         if (!sfx.isMuted()) sfx.unlock();
       }
     };
@@ -285,20 +418,22 @@ export default function App() {
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     window.addEventListener('popstate', onPopState);
+    window.addEventListener('takhta:back', onNativeBack);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     const frame = (ts: number) => {
       rafId = requestAnimationFrame(frame);
       if (document.hidden) return;
       // Frame pacing lock: prevent 90/120Hz displays from overdriving GPU & throttling
-      if (ts - lastDrawTs < MIN_FRAME_INTERVAL_MS) return;
+      if (lastDrawTs > 0 && ts - lastDrawTs < MIN_FRAME_INTERVAL_MS) return;
       const rawDt = Math.max(0, (ts - lastTs) / 1000);
-      const frameMs = ts - lastDrawTs;
+      const frameMs = lastDrawTs > 0 ? ts - lastDrawTs : 16.7;
       lastDrawTs = ts;
       lastTs = ts;
       const dt = Math.min(rawDt, 0.05);
@@ -309,6 +444,7 @@ export default function App() {
         if (avgFrameMs > 28 && dprCap > 1) {
           dprCap = 1;
           lowQuality = true;
+          lowQualityRef.current = true;
           resize();
         }
       }
@@ -323,25 +459,31 @@ export default function App() {
       }
 
       engine.update(dt);
+      const { w, h } = getViewportSize();
       if (engine.viewMode === 'palace') {
-        renderPalaceInterior(ctx, engine, window.innerWidth, window.innerHeight);
+        renderPalaceInterior(ctx, engine, w, h);
       } else {
-        renderKingdom(ctx, engine, window.innerWidth, window.innerHeight, lowQuality);
+        renderKingdom(ctx, engine, w, h, lowQuality);
       }
     };
     rafId = requestAnimationFrame(frame);
 
     return () => {
       cancelAnimationFrame(rafId);
+      if (orientTimer) clearTimeout(orientTimer);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', onOrientationChange);
+      window.visualViewport?.removeEventListener('resize', resize);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
       canvas.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('takhta:back', onNativeBack);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       engine.resetTransientBuffers();
       clearRendererCache();
@@ -353,7 +495,7 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#26536b]">
-      {/* Isolated 60fps Game Canvas */}
+      {/* Isolated 60fps GPU-accelerated Game Canvas */}
       <canvas ref={canvasRef} className="block w-full h-full cursor-pointer touch-none gpu-canvas" />
 
       {snap && engine && snap.mode === 'TITLE_MENU' && !loading.active && (

@@ -175,7 +175,7 @@ export function TitleOverlay({ initialSeed, hasSavedWorld, onStart, onContinue }
           className="text-xs text-[#f5ebd6]/90 tracking-wide text-center"
           style={{ textShadow: '0 1px 6px rgba(14, 12, 8, 0.85)' }}
         >
-          WASD Geser · Scroll Zoom · R Putar · X Bongkar · Esc Jeda
+          Geser / Cubit Peta · Ketuk Bangun · R Putar · X Bongkar · Esc / Back Jeda
         </p>
       </div>
     </div>
