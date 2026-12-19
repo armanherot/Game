@@ -14,10 +14,14 @@ import {
   MemoryEntry,
   NpcAbility,
   NpcEntity,
+  NpcItem,
+  NpcItemSlot,
   NpcRole,
   NpcStats,
   NpcTitleTier,
   ProceduralTool,
+  RareRoleId,
+  RareRoleInfo,
   Rarity,
   ResourceKey,
   SpellProjectileStyle,
@@ -790,7 +794,7 @@ const LAST_NAMES = [
   'Tembaga', 'Zamrud', 'Langit', 'Selatan', 'Utara', 'Baja', 'Pesisir',
 ];
 
-const ALL_ABILITIES: Array<NpcAbility> = [
+export const ALL_ABILITIES: Array<NpcAbility> = [
   { id: 'swift_hands', name: 'Tangan Cepat', effectText: '+35% kecepatan panen', color: '#ff7034' },
   { id: 'golden_eye', name: 'Mata Emas', effectText: '+28% peluang emas', color: '#ffca28' },
   { id: 'merchant_tongue', name: 'Lidah Niaga', effectText: '+22% harga jual pasar', color: '#f0428e' },
@@ -846,9 +850,161 @@ const MAGIC_PATTERN_LABELS: Record<MagicPatternStyle, string> = {
   orbit_shards: 'Pecahan',
 };
 
+export const RARE_ROLES: Record<RareRoleId, RareRoleInfo> = {
+  pengintai: {
+    id: 'pengintai',
+    name: 'Pengintai Bayangan',
+    badge: 'Pengintai',
+    powerText: 'Membuka peta jauh, lari +40%, deteksi musuh jauh & temukan harta tersembunyi.',
+    color: '#0ea5e9',
+    bagCap: 6,
+    wanderRadius: 28,
+    speedMult: 1.4,
+  },
+  pengembara: {
+    id: 'pengembara',
+    name: 'Pengembara Cakrawala',
+    badge: 'Pengembara',
+    powerText: 'Mengembara sangat jauh lintas bioma & pulang membawa harta langka bernilai tinggi.',
+    color: '#ea580c',
+    bagCap: 8,
+    wanderRadius: 40,
+    speedMult: 1.28,
+  },
+  kantong_tak_terbatas: {
+    id: 'kantong_tak_terbatas',
+    name: 'Pembawa Kantong Tanpa Batas',
+    badge: 'Kantong 20',
+    powerText: 'Kapasitas kantong hingga 20 item! Mengangkut panen & hasil pancing dalam jumlah raksasa.',
+    color: '#ca8a04',
+    bagCap: 20,
+    wanderRadius: 16,
+    speedMult: 1.05,
+  },
+  komandan_regu: {
+    id: 'komandan_regu',
+    name: 'Komandan Regu',
+    badge: 'Komandan',
+    powerText: 'Ahli strategi tim! Rekan satu regu mendapat +30% serangan & pertahanan ekstra.',
+    color: '#7c3aed',
+    bagCap: 6,
+    wanderRadius: 20,
+    speedMult: 1.16,
+  },
+  raja_kail: {
+    id: 'raja_kail',
+    name: 'Kaisar Kail Emas',
+    badge: 'Kail Emas',
+    powerText: 'Memancing jauh lebih cepat & sering membawa ikan segar lebih banyak.',
+    color: '#0d9488',
+    bagCap: 8,
+    wanderRadius: 22,
+    speedMult: 1.1,
+  },
+  alkemis_fajar: {
+    id: 'alkemis_fajar',
+    name: 'Alkemis Fajar',
+    badge: 'Alkemis',
+    powerText: 'Mampu mengubah sumber daya menjadi Emas murni & memulihkan energi warga sekitar.',
+    color: '#e11d48',
+    bagCap: 7,
+    wanderRadius: 16,
+    speedMult: 1.15,
+  },
+  pandai_bintang: {
+    id: 'pandai_bintang',
+    name: 'Penempa Bintang',
+    badge: 'Bintang',
+    powerText: 'Hasil panen sumber daya 2× lipat, cepat membangun rumah & meningkatkan loyalitas.',
+    color: '#d97706',
+    bagCap: 9,
+    wanderRadius: 15,
+    speedMult: 1.12,
+  },
+};
+
+export const RARE_ROLE_LIST: RareRoleInfo[] = Object.values(RARE_ROLES);
+
+export function rollRareRole(rng: () => number, chance = 0.14): RareRoleInfo | null {
+  if (rng() > chance) return null;
+  return pick(rng, RARE_ROLE_LIST);
+}
+
+export function getXpForNextLevel(_level: number): number {
+  return 100;
+}
+
+const ITEM_NAMES: Record<NpcItemSlot, Record<NpcItem['rarity'], string[]>> = {
+  weapon: {
+    biasa: ['Belati Besi', 'Tombak Kayu', 'Kapak Kerja', 'Tongkat Latih'],
+    langka: ['Pedang Baja', 'Busur Rimba', 'Palung Perunggu', 'Tombak Angin'],
+    epik: ['Pedang Surya', 'Gada Titan', 'Tongkat Bintang', 'Sabit Naga'],
+  },
+  armor: {
+    biasa: ['Rompi Kulit', 'Jubah Kain', 'Topi Besi', 'Jaket Tebal'],
+    langka: ['Zirah Rantai', 'Jubah Pelindung', 'Perisai Elang', 'Mantel Badai'],
+    epik: ['Zirah Emas', 'Jubah Aurora', 'Perisai Purba', 'Mantel Mahkota'],
+  },
+  charm: {
+    biasa: ['Cincin Tembaga', 'Gelang Kayu', 'Lencana Desa', 'Kalung Batu'],
+    langka: ['Jimat Fajar', 'Cincin Perak', 'Bros Penjaga', 'Liontin Ombak'],
+    epik: ['Relik Raja', 'Mutiara Cahaya', 'Cincin Abadi', 'Lambang Legenda'],
+  },
+};
+
+const NPC_ITEM_RARITY_COLORS: Record<NpcItem['rarity'], string> = {
+  biasa: '#64748b',
+  langka: '#2563eb',
+  epik: '#d97706',
+};
+
+export function rollNpcItem(
+  rng: () => number,
+  rarity: NpcItem['rarity'],
+  forcedSlot?: NpcItemSlot,
+  source?: string,
+): NpcItem {
+  const slots: NpcItemSlot[] = ['weapon', 'armor', 'charm'];
+  const slot = forcedSlot ?? pick(rng, slots);
+  const name = pick(rng, ITEM_NAMES[slot][rarity]);
+  const tierMult = rarity === 'epik' ? 3 : rarity === 'langka' ? 2 : 1;
+  return {
+    id: `itm_${Math.floor(rng() * 1e9).toString(36)}`,
+    name,
+    slot,
+    rarity,
+    atkBonus: slot === 'weapon' ? tierMult : slot === 'charm' && rarity === 'epik' ? 1 : 0,
+    hpBonus: slot === 'armor' ? tierMult * 3 : slot === 'charm' ? tierMult : 0,
+    speedBonus: slot === 'charm' ? +(0.08 * tierMult).toFixed(2) : slot === 'weapon' && rarity === 'epik' ? 0.08 : 0,
+    color: NPC_ITEM_RARITY_COLORS[rarity],
+    source,
+  };
+}
+
+export function getNpcItemBonuses(npc: NpcEntity): { atk: number; hp: number; speed: number } {
+  const items = npc.items ?? [];
+  let atk = 0;
+  let hp = 0;
+  let speed = 0;
+  for (const it of items) {
+    atk += it.atkBonus || 0;
+    hp += it.hpBonus || 0;
+    speed += it.speedBonus || 0;
+  }
+  return { atk, hp, speed };
+}
+
+export function rollNewNpcSkill(rng: () => number, npc: NpcEntity): NpcAbility | null {
+  const owned = new Set(npc.abilities.map((a) => a.id));
+  const pool = ALL_ABILITIES.filter((a) => !owned.has(a.id));
+  if (pool.length === 0) return null;
+  return pick(rng, pool);
+}
+
 export function createEmptyNpcStats(): NpcStats {
   return {
     monstersSlain: 0,
+    bossesSlain: 0,
     enemiesRepelled: 0,
     tradesDone: 0,
     resourcesGathered: 0,
@@ -856,6 +1012,9 @@ export function createEmptyNpcStats(): NpcStats {
     spellsCast: 0,
     socialChats: 0,
     prayersDone: 0,
+    fishCaught: 0,
+    jackpots: 0,
+    rescuesDone: 0,
   };
 }
 
@@ -891,11 +1050,17 @@ export function computeNpcTitle(npc: NpcEntity): { title: string; tier: NpcTitle
   const st = npc.stats;
   if (!st) return null;
 
-  if (st.monstersSlain >= 3) {
+  if ((st.bossesSlain ?? 0) >= 1) {
+    return { title: 'Pembunuh Bos', tier: 'legend', color: '#dc2626' };
+  }
+  if (st.monstersSlain >= 3 || (npc.items?.some((i) => i.rarity === 'epik') && npc.abilities.length >= 3)) {
     return { title: 'Pahlawan Kota', tier: 'legend', color: '#f5b82e' };
   }
   if (st.spellsCast >= 5 || (npc.role === 'Pendeta' && st.prayersDone >= 3)) {
     return { title: 'Penyihir Agung', tier: 'legend', color: '#a878ff' };
+  }
+  if (npc.abilities.length >= 4 || (npc.items?.length ?? 0) >= 3) {
+    return { title: 'Ahli Tempa & Skill', tier: 'hero', color: '#ea580c' };
   }
   if (st.monstersSlain >= 1) {
     return { title: 'Pembasmi Monster', tier: 'hero', color: '#e66c40' };
@@ -965,7 +1130,21 @@ export function createProceduralNpc(
     abilities.push(pool.splice(idx, 1)[0]);
   }
 
-  const speedBonus = abilities.some((a) => a.id === 'light_step') ? 1.3 : 1;
+  const rareRole =
+    isVisitor || role === 'Putri' || role === 'Maid' || role === 'Penyair'
+      ? null
+      : rollRareRole(rng, 0.14);
+
+  const starterItems: NpcItem[] = [];
+  const isFighterRole = role === 'Ksatria' || role === 'Penjaga' || role === 'Petualang';
+  starterItems.push(rollNpcItem(rng, isFighterRole && rng() < 0.35 ? 'langka' : 'biasa', isFighterRole ? 'weapon' : 'charm', 'Perlengkapan Awal'));
+  if (isFighterRole || role === 'Putri' || rareRole) {
+    starterItems.push(rollNpcItem(rng, rareRole ? 'langka' : 'biasa', 'armor', 'Perlengkapan Awal'));
+  }
+  const itemHpBonus = starterItems.reduce((s, it) => s + it.hpBonus, 0);
+  const itemSpeedBonus = starterItems.reduce((s, it) => s + it.speedBonus, 0);
+
+  const speedBonus = (abilities.some((a) => a.id === 'light_step') ? 1.3 : 1) * (rareRole?.speedMult ?? 1) + itemSpeedBonus;
   const baseSpeed = randRange(rng, role === 'Ksatria' || role === 'Penjaga' ? 1.85 : 1.55, 2.05) * speedBonus;
   const name =
     role === 'Putri'
@@ -1028,30 +1207,50 @@ export function createProceduralNpc(
         id: `mem_birth_${Math.floor(rng() * 1e6)}`,
         day,
         kind: role === 'Putri' || role === 'Maid' || role === 'Penyair' || role === 'Ksatria' ? 'istana' : 'event',
-        summary: isVisitor ? 'Datang dari negeri seberang untuk berdagang.' : `Tiba di kerajaan sebagai ${role.toLowerCase()}.`,
-        sentiment: 1,
+        summary: rareRole
+          ? `Terlahir dengan peran langka: ${rareRole.name}!`
+          : isVisitor ? 'Datang dari negeri seberang untuk berdagang.' : `Tiba di kerajaan sebagai ${role.toLowerCase()}.`,
+        sentiment: rareRole ? 3 : 1,
       },
     ],
     relationships: {},
     recentThought:
-      role === 'Putri' ? 'Semoga rakyat selalu damai dan sejahtera.'
-        : role === 'Maid' ? 'Teh hangat dan ruangan bersih siap untuk Yang Mulia.'
-          : role === 'Penyair' ? 'Aku sedang menyusun balada baru tentang kerajaan ini!'
-            : role === 'Ksatria' ? 'Singgasana harus selalu aman dari ancaman kudeta.'
-              : role === 'Pendeta' ? 'Berkah Kerajaan Suci menenangkan hati warga.'
-                : role === 'Petualang' ? 'Penasaran ada reruntuhan apa di ujung peta!'
-                  : 'Hari yang cerah untuk membangun kerajaan.',
+      rareRole ? `Kekuatan ${rareRole.name} mengalir dalam diriku!`
+        : role === 'Putri' ? 'Semoga rakyat selalu damai dan sejahtera.'
+          : role === 'Maid' ? 'Teh hangat dan ruangan bersih siap untuk Yang Mulia.'
+            : role === 'Penyair' ? 'Aku sedang menyusun balada baru tentang kerajaan ini!'
+              : role === 'Ksatria' ? 'Singgasana harus selalu aman dari ancaman kudeta.'
+                : role === 'Pendeta' ? 'Berkah Kerajaan Suci menenangkan hati warga.'
+                  : role === 'Petualang' ? 'Penasaran ada reruntuhan apa di ujung peta!'
+                    : 'Hari yang cerah untuk membangun kerajaan.',
     tradesCount: 0,
-    magicPattern: generateMagicPattern(rng, abilities[0]?.color ?? rc.tunic, role),
+    magicPattern: generateMagicPattern(rng, rareRole?.color ?? abilities[0]?.color ?? rc.tunic, role),
     stats: createEmptyNpcStats(),
     talkTimer: 0,
     buffTimer: 0,
     saluteTimer: 0,
-    hp: getRoleMaxHp(role),
-    maxHp: getRoleMaxHp(role),
+    hp: getRoleMaxHp(role) + (rareRole ? 4 : 0) + itemHpBonus,
+    maxHp: getRoleMaxHp(role) + (rareRole ? 4 : 0) + itemHpBonus,
     insideBuildingId: null,
     insideTimer: 0,
     attackedCooldown: 0,
+    attackCooldown: 0,
+    rareRole,
+    bagCap: rareRole?.bagCap ?? 4,
+    orderedByKing: false,
+    royalSplitToggle: false,
+    fishingTimer: 0,
+    fishingWaterTile: null,
+    items: starterItems,
+    squadId: null,
+    squadName: null,
+    squadRole: 'solo',
+    combatMode: 'auto',
+    isDowned: false,
+    downedBy: null,
+    carriedByNpcId: null,
+    carryingNpcId: null,
+    retreatCooldown: 0,
   };
 }
 
@@ -1073,24 +1272,104 @@ export function createRoyalCourt(rng: () => number, day = 1): NpcEntity[] {
   return [princess, maid, poet, knight1, knight2];
 }
 
+export const BOSS_KINDS: EnemyKind[] = ['ogre_boss', 'dragon_whelp', 'lich_king', 'titan_golem'];
+
 export function createLowThreatEnemy(rng: () => number, x: number, y: number, forcedKind?: EnemyKind): EnemyEntity {
   const kinds: EnemyKind[] = ['slime', 'goblin', 'thief'];
   const kind = forcedKind ?? pick(rng, kinds);
-  const spec: Record<EnemyKind, { name: string; hp: number; speed: number; color: string; isMonster: boolean; line: string }> = {
-    slime: { name: 'Slime Rimba', hp: 2, speed: 0.72, color: '#4cb057', isMonster: true, line: 'Bloop... menjauhi obor!' },
-    goblin: { name: 'Goblin Gua', hp: 3, speed: 0.95, color: '#7a9e43', isMonster: true, line: 'Hihi, hutan ini milik kami!' },
-    thief: { name: 'Pencuri Receh', hp: 2, speed: 1.05, color: '#6b4c5e', isMonster: false, line: 'Cuma mau intip stok!' },
-    rebel: { name: 'Pemberontak', hp: 3, speed: 0.95, color: '#a83a32', isMonster: false, line: 'Gulingkan takhta yang lalim!' },
-    wolf: { name: 'Serigala Malam', hp: 4, speed: 1.25, color: '#4e5563', isMonster: true, line: 'Auuu... bau petualang!' },
-    golem: { name: 'Golem Batu', hp: 6, speed: 0.56, color: '#6d757a', isMonster: true, line: 'Grrum... tanah bergetar.' },
-    wraith: { name: 'Roh Bayangan', hp: 3, speed: 1.12, color: '#5c4d8f', isMonster: true, line: 'Kegelapan memanggil...' },
+  const spec: Record<
+    EnemyKind,
+    {
+      name: string;
+      hp: number;
+      speed: number;
+      color: string;
+      isMonster: boolean;
+      isBoss?: boolean;
+      bossTitle?: string;
+      xpReward: number;
+      coinReward: number;
+      damage: number;
+      radius: number;
+      line: string;
+    }
+  > = {
+    slime: { name: 'Slime Rimba', hp: 3, speed: 0.72, color: '#4cb057', isMonster: true, xpReward: 16, coinReward: 8, damage: 1, radius: 0.7, line: 'Bloop... menjauhi obor!' },
+    goblin: { name: 'Goblin Gua', hp: 5, speed: 0.95, color: '#7a9e43', isMonster: true, xpReward: 24, coinReward: 11, damage: 2, radius: 0.72, line: 'Hihi, hutan ini milik kami!' },
+    thief: { name: 'Pencuri Receh', hp: 3, speed: 1.05, color: '#6b4c5e', isMonster: false, xpReward: 16, coinReward: 5, damage: 1, radius: 0.7, line: 'Cuma mau intip stok!' },
+    rebel: { name: 'Pemberontak', hp: 4, speed: 0.95, color: '#a83a32', isMonster: false, xpReward: 20, coinReward: 6, damage: 2, radius: 0.72, line: 'Gulingkan takhta yang lalim!' },
+    wolf: { name: 'Serigala Malam', hp: 6, speed: 1.25, color: '#4e5563', isMonster: true, xpReward: 30, coinReward: 14, damage: 2, radius: 0.78, line: 'Auuu... bau petualang!' },
+    golem: { name: 'Golem Batu', hp: 10, speed: 0.56, color: '#6d757a', isMonster: true, xpReward: 50, coinReward: 20, damage: 3, radius: 0.88, line: 'Grrum... tanah bergetar.' },
+    wraith: { name: 'Roh Bayangan', hp: 6, speed: 1.12, color: '#5c4d8f', isMonster: true, xpReward: 36, coinReward: 16, damage: 3, radius: 0.76, line: 'Kegelapan memanggil...' },
+    ogre_boss: {
+      name: 'Raja Ogre Rimba',
+      hp: 145,
+      speed: 0.62,
+      color: '#8c4a27',
+      isMonster: true,
+      isBoss: true,
+      bossTitle: 'BOS RIMBA',
+      xpReward: 220,
+      coinReward: 95,
+      damage: 4,
+      radius: 1.2,
+      line: 'ROAAR! Siapa berani mengganggu wilayahku?!',
+    },
+    dragon_whelp: {
+      name: 'Naga Bara Muda',
+      hp: 185,
+      speed: 0.84,
+      color: '#c9382b',
+      isMonster: true,
+      isBoss: true,
+      bossTitle: 'BOS API',
+      xpReward: 280,
+      coinReward: 120,
+      damage: 5,
+      radius: 1.3,
+      line: 'Api kuno akan melahap desa kalian!',
+    },
+    lich_king: {
+      name: 'Raja Lich Kegelapan',
+      hp: 165,
+      speed: 0.72,
+      color: '#5b21b6',
+      isMonster: true,
+      isBoss: true,
+      bossTitle: 'BOS BAYANGAN',
+      xpReward: 320,
+      coinReward: 135,
+      damage: 5,
+      radius: 1.22,
+      line: 'Tunduklah di hadapan penguasa abadi!',
+    },
+    titan_golem: {
+      name: 'Titan Golem Purba',
+      hp: 260,
+      speed: 0.48,
+      color: '#475569',
+      isMonster: true,
+      isBoss: true,
+      bossTitle: 'BOS TITAN',
+      xpReward: 400,
+      coinReward: 175,
+      damage: 6,
+      radius: 1.4,
+      line: 'BUMI RETAK... HANCURKAN PENYUSUP!',
+    },
   };
   const s = spec[kind];
   return {
-    id: `enm_${Math.floor(rng() * 1e9).toString(36)}`,
+    id: `${s.isBoss ? 'boss' : 'enm'}_${Math.floor(rng() * 1e9).toString(36)}`,
     name: s.name,
     kind,
     isMonster: s.isMonster,
+    isBoss: Boolean(s.isBoss),
+    bossTitle: s.bossTitle,
+    xpReward: s.xpReward,
+    coinReward: s.coinReward,
+    damage: s.damage,
+    radius: s.radius,
     x,
     y,
     targetX: x,
@@ -1102,13 +1381,13 @@ export function createLowThreatEnemy(rng: () => number, x: number, y: number, fo
     hitFlash: 0,
     squash: 0,
     bobPhase: rng() * Math.PI * 2,
-    actionCooldown: 2,
+    actionCooldown: s.isBoss ? 1.8 : 2,
     fleeing: false,
     bubble: {
       text: s.line,
-      topic: 'mood',
-      ttl: 4.0,
-      maxTtl: 4.0,
+      topic: s.isBoss ? 'event' : 'mood',
+      ttl: s.isBoss ? 5.5 : 4.0,
+      maxTtl: s.isBoss ? 5.5 : 4.0,
     },
   };
 }
@@ -1116,6 +1395,11 @@ export function createLowThreatEnemy(rng: () => number, x: number, y: number, fo
 export function createWildMonster(rng: () => number, x: number, y: number): EnemyEntity {
   const pool: EnemyKind[] = ['slime', 'goblin', 'wolf', 'wolf', 'golem', 'wraith'];
   return createLowThreatEnemy(rng, x, y, pick(rng, pool));
+}
+
+export function createBossMonster(rng: () => number, x: number, y: number, forcedKind?: EnemyKind): EnemyEntity {
+  const kind = forcedKind && BOSS_KINDS.includes(forcedKind) ? forcedKind : pick(rng, BOSS_KINDS);
+  return createLowThreatEnemy(rng, x, y, kind);
 }
 
 export function relationshipLabel(score: number): string {
@@ -1170,6 +1454,9 @@ export function generateProceduralEvent(
     'caravan', 'harvest', 'meteor', 'storm', 'festival',
     'gold_rush', 'drought', 'wanderer', 'merchant_visit',
     'pest_raid', 'sacred_blessing', 'heroic_awakening', 'city_barrier',
+    'bard_troupe', 'aurora_mist', 'royal_tournament', 'fish_migration',
+    'ancient_ruins', 'timber_boom',
+    'royal_tribute', 'royal_parade', 'plaza_feast', 'royal_assembly',
     'dark_eclipse', 'dark_plague', 'dark_ritual',
   ];
   // Dark political events occur more often under authoritarian rule or low loyalty
@@ -1374,6 +1661,95 @@ export function generateProceduralEvent(
         description: 'Seorang pendatang baru dengan kemampuan unik bergabung membantu kerajaan.',
         weather: 'clear',
         accentColor: '#5c4b85',
+      };
+    case 'bard_troupe':
+      return {
+        id, kind, day, duration: 36, remaining: 36,
+        title: 'Rombongan Penyair Keliling',
+        description: 'Para penyair memainkan lagu ceria di alun-alun! Semangat, kebahagiaan, & energi seluruh warga pulih.',
+        weather: 'golden',
+        accentColor: '#a855f7',
+      };
+    case 'aurora_mist':
+      return {
+        id, kind, day, duration: 34, remaining: 34,
+        title: 'Kabut Aurora Penyembuh',
+        description: 'Cahaya aurora menembus langit malam dan memulihkan HP warga yang terluka serta mempercepat penyelamatan.',
+        weather: 'golden',
+        accentColor: '#14b8a6',
+      };
+    case 'royal_tournament':
+      return {
+        id, kind, day, duration: 38, remaining: 38,
+        title: 'Turnamen Ksatria',
+        description: 'Ajang tanding para penjaga & petualang! Pemenang memperoleh skill atau item tempur baru serta hadiah koin.',
+        weather: 'clear',
+        accentColor: '#dc2626',
+      };
+    case 'fish_migration':
+      return {
+        id, kind, day, duration: 36, remaining: 36,
+        title: 'Musim Ikan Melimpah',
+        description: 'Sungai & pesisir dipenuhi gerombolan ikan segar! Pasokan pangan meningkat dan harga pangan lebih bersahabat.',
+        affectedResource: 'food',
+        demandDelta: -14,
+        priceMultiplier: 0.78,
+        weather: 'clear',
+        accentColor: '#0284c7',
+      };
+    case 'ancient_ruins':
+      return {
+        id, kind, day, duration: 34, remaining: 34,
+        title: 'Penemuan Reruntuhan Kuno',
+        description: 'Penjelajah menemukan prasasti & peti peninggalan di luar kota! Tentukan sikap kerajaan terhadap temuan itu.',
+        weather: 'dust',
+        accentColor: '#b45309',
+      };
+    case 'timber_boom':
+      return {
+        id, kind, day, duration: 38, remaining: 38,
+        title: 'Demam Bangun & Kayu',
+        description: 'Pembangunan besar-besaran berlangsung! Stok Kayu & Batu bertambah serta permintaan material meningkat.',
+        affectedResource: 'wood',
+        demandDelta: 22,
+        priceMultiplier: 1.42,
+        weather: 'clear',
+        accentColor: '#92400e',
+      };
+    case 'royal_tribute':
+      return {
+        id, kind, day, duration: 40, remaining: 40,
+        title: 'Upacara Penghormatan Raja',
+        description: 'Warga & ksatria berbaris rapi di lantai kastil besar, membungkuk hormat, dan mempersembahkan upeti ke karpet merah!',
+        weather: 'golden',
+        accentColor: '#c9931f',
+      };
+    case 'royal_parade':
+      return {
+        id, kind, day, duration: 38, remaining: 38,
+        title: 'Parade Agung Kerajaan',
+        description: 'Pasukan & warga membentuk barisan panjang dari alun-alun menuju kastil sambil memberi hormat & bersorak meriah!',
+        weather: 'golden',
+        accentColor: '#b91c1c',
+      };
+    case 'plaza_feast':
+      return {
+        id, kind, day, duration: 40, remaining: 40,
+        title: 'Pesta Jamuan Alun-Alun',
+        description: 'Seluruh warga berkumpul di alun-alun untuk menari, bertepuk tangan, bersorak, dan menikmati jamuan hangat bersama!',
+        affectedResource: 'food',
+        demandDelta: 16,
+        priceMultiplier: 1.18,
+        weather: 'golden',
+        accentColor: '#d97706',
+      };
+    case 'royal_assembly':
+      return {
+        id, kind, day, duration: 34, remaining: 34,
+        title: 'Sidang Agung Rakyat',
+        description: 'Warga berbaris setengah lingkaran di alun-alun menyampaikan aspirasi! Tentukan kebijakan kerajaan untuk rakyat.',
+        weather: 'clear',
+        accentColor: '#1d4ed8',
       };
   }
 }

@@ -671,8 +671,128 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                     <span>Undang Saudagar Tamu</span>
                   </button>
 
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2.5 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#2c2118] flex items-center gap-1">
+                        <Swords size={12} className="text-[#b91c1c]" />
+                        <span>Regu Tempur ({snap.squads.length}) & Bos ({snap.bossCount})</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => engine.formSquad()}
+                          className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#2563eb] text-white hover:bg-[#1d4ed8] cursor-pointer"
+                        >
+                          + Regu
+                        </button>
+                        <button
+                          onClick={() => engine.spawnBossMonster()}
+                          className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#991b1b] text-white hover:bg-[#7f1d1d] cursor-pointer"
+                        >
+                          + Bos
+                        </button>
+                      </div>
+                    </div>
+
+                    {snap.activeBosses.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        {snap.activeBosses.map((boss) => (
+                          <button
+                            key={boss.id}
+                            onClick={() => engine.focusBoss(boss.id)}
+                            className="w-full text-left px-2 py-1.5 rounded bg-[#2d1414] text-[#fef2f2] border border-[#7f1d1d] hover:bg-[#3f1a1a] cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between text-[10px] font-bold">
+                              <span>♛ {boss.name}</span>
+                              <span className="text-[#fde047] font-mono-num">
+                                HP {Math.max(0, Math.ceil(boss.hp))}/{boss.maxHp} · {boss.coinReward}c + Item Epik
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-black/50 rounded overflow-hidden mt-1">
+                              <div
+                                className="h-full bg-[#ef4444]"
+                                style={{ width: `${Math.max(4, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100))}%` }}
+                              />
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {snap.squads.length === 0 ? (
+                      <div className="text-[10px] text-[#6e593e]">
+                        Belum ada regu. Warga dapat bertarung solo (+25% serang) atau membentuk regu (hingga 4 warga).
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1">
+                        {snap.squads.map((sq) => (
+                          <div
+                            key={sq.id}
+                            className="px-2 py-1.5 rounded bg-[#fff9ec] border border-[#d4c3a3] flex items-center justify-between gap-2 text-[10px]"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#2c2118] flex items-center gap-1">
+                                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: sq.color }} />
+                                <span className="truncate">{sq.name} ({sq.memberIds.length}/4)</span>
+                              </div>
+                              <div className="text-[#6e593e] truncate">
+                                Ketua: {sq.leaderName.split(' ')[0]}
+                                {sq.targetEnemyName ? ` · Lawan: ${sq.targetEnemyName}` : ' · Siaga'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={() => engine.sendSquadToHuntBoss(sq.id)}
+                                className="px-1.5 py-0.5 rounded bg-[#991b1b] text-white font-semibold hover:bg-[#7f1d1d] cursor-pointer"
+                              >
+                                Serbu
+                              </button>
+                              <button
+                                onClick={() => engine.disbandSquad(sq.id)}
+                                className="px-1.5 py-0.5 rounded bg-[#e5d8bc] text-[#4d3d2b] font-semibold hover:bg-[#d6c6a5] cursor-pointer"
+                              >
+                                Bubar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {snap.downedCount > 0 && (
+                    <div className="bg-[#3d1515] border border-[#b91c1c] rounded-lg p-2.5 flex flex-col gap-1.5 text-[#fef2f2]">
+                      <div className="text-xs font-bold flex items-center justify-between">
+                        <span>✚ Warga Pingsan ({snap.downedCount})</span>
+                        <span className="text-[10px] text-[#fecaca]">Butuh dibopong</span>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        {snap.npcList.filter((n) => n.isDowned).map((n) => (
+                          <div key={n.id} className="flex items-center justify-between gap-2 text-[10px] bg-black/25 rounded px-2 py-1">
+                            <button
+                              onClick={() => { engine.focusNpc(n.id); setDrawer('npc'); }}
+                              className="text-left min-w-0 truncate hover:underline cursor-pointer"
+                            >
+                              {n.name} · {n.carriedByNpcId ? 'Sedang dibopong' : 'Tergeletak'}
+                            </button>
+                            {!n.carriedByNpcId && (
+                              <button
+                                onClick={() => engine.dispatchRescuer(n.id)}
+                                className="px-2 py-0.5 rounded bg-[#16a34a] text-white font-semibold hover:bg-[#15803d] cursor-pointer shrink-0"
+                              >
+                                Selamatkan
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="text-[11px] text-[#6e593e] text-center font-mono-num">
-                    Hunian {snap.population}/{snap.housingCap} · {snap.indoorNpcCount} di gedung · {snap.heroCount} pahlawan{snap.npcDeathCount > 0 ? ` · ${snap.npcDeathCount} gugur` : ''}
+                    Hunian {snap.population}/{snap.housingCap} · {snap.indoorNpcCount} di gedung · {snap.heroCount} pahlawan{snap.downedCount > 0 ? ` · ${snap.downedCount} pingsan` : ''}{snap.npcDeathCount > 0 ? ` · ${snap.npcDeathCount} gugur` : ''}
+                  </div>
+                  <div className="text-[10px] text-[#7a6244] text-center -mt-1">
+                    30% hasil kumpul warga otomatis masuk inventaris kerajaan (50% saat dititahkan).
                   </div>
 
                   <div className="flex flex-col gap-1.5">
@@ -690,6 +810,14 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                           <div className="min-w-0">
                             <div className="text-xs font-bold text-[#2c2118] flex items-center gap-1 flex-wrap">
                               <span className="truncate">{n.name} {n.isVisitor ? '(Tamu)' : ''}</span>
+                              {n.rareRole && (
+                                <span
+                                  className="text-[9px] font-bold px-1.5 py-0.5 rounded-sm text-white shrink-0 leading-none"
+                                  style={{ backgroundColor: n.rareRole.color }}
+                                >
+                                  ★ {n.rareRole.badge}
+                                </span>
+                              )}
                               {n.title && (
                                 <span
                                   className="text-[9px] font-bold px-1.5 py-0.5 rounded-sm text-white shrink-0 leading-none"
@@ -708,9 +836,28 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                                   Gedung
                                 </span>
                               )}
+                              {n.isDowned && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded-sm bg-[#dc2626] text-white shrink-0 leading-none">
+                                  {n.carriedByNpcId ? 'Dibopong' : 'Pingsan'}
+                                </span>
+                              )}
+                              {!n.isDowned && n.carryingNpcId && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded-sm bg-[#16a34a] text-white shrink-0 leading-none">
+                                  Membopong
+                                </span>
+                              )}
+                              {!n.isDowned && n.isRetreating && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded-sm bg-[#f1f5f9] text-[#1e293b] border border-[#94a3b8] shrink-0 leading-none">
+                                  Mundur!
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#6b563c] truncate">
-                              {n.role} · HP {Math.max(0, Math.round(n.hp ?? 10))}/{n.maxHp ?? 10} · {WEALTH_LABELS[n.wealthTier]}{n.assignedJob && n.assignedJob !== 'auto' ? ` · ${NPC_JOB_LABELS[n.assignedJob]}` : ''} · {n.intentLabel}
+                              {n.role} · Skill {n.abilityCount} · Item {n.itemCount ?? 0} · HP {Math.max(0, Math.round(n.hp ?? 10))}/{n.maxHp ?? 10} · {WEALTH_LABELS[n.wealthTier]}
+                              {n.squadName ? ` · ${n.squadName}` : n.combatMode === 'solo' ? ' · Solo' : ''}
+                              {n.bagCap && n.bagCap >= 10 ? ` · Tas ${n.bagCount ?? 0}/${n.bagCap}` : ''}
+                              {n.orderedByKing ? ' · 50/50' : ''}
+                              {n.assignedJob && n.assignedJob !== 'auto' ? ` · ${NPC_JOB_LABELS[n.assignedJob]}` : ''} · {n.intentLabel}
                             </div>
                             {n.magicPatternLabel && (
                               <div className="text-[10px] text-[#7a6042] truncate">
@@ -862,7 +1009,7 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                       <Award size={13} className="text-[#b8861e]" />
                       <span>Aksi Heroik & Sihir Agung</span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1">
+                    <div className="grid grid-cols-2 gap-1">
                       <button
                         onClick={() => engine.triggerRoyalSalute()}
                         className="py-1.5 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer bg-[#fff7e2] text-[#4a3512] border border-[#c9a646] hover:bg-[#f5e7be] flex items-center justify-center gap-1"
@@ -870,6 +1017,14 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                       >
                         <Flag size={11} />
                         <span>Baris Hormat</span>
+                      </button>
+                      <button
+                        onClick={() => engine.spawnBossMonster()}
+                        className="py-1.5 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer bg-[#7f1d1d] text-[#fef2f2] border border-[#dc2626] hover:bg-[#991b1b] flex items-center justify-center gap-1"
+                        title="Panggil bos monster ber-XP besar di luar desa"
+                      >
+                        <Skull size={11} />
+                        <span>Panggil Bos</span>
                       </button>
                       <button
                         onClick={() => engine.castGrandCityBarrier()}
@@ -1024,8 +1179,65 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                     </button>
                   </div>
 
-                  {(snap.selectedNpc.title || (snap.selectedNpc.buffTimer ?? 0) > 0) && (
+                  {snap.selectedNpc.isDowned && (
+                    <div className="rounded-lg p-2.5 border border-[#b91c1c] bg-[#451313] text-[#fef2f2] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold">✚ Pingsan / Tergeletak</div>
+                        <div className="text-[10px] text-[#fecaca] truncate">
+                          {snap.selectedNpc.carriedByNpcId
+                            ? 'Sedang dibopong menuju tempat aman...'
+                            : 'Menunggu warga lain membopong & menyelamatkan.'}
+                        </div>
+                      </div>
+                      {!snap.selectedNpc.carriedByNpcId && (
+                        <button
+                          onClick={() => engine.dispatchRescuer(snap.selectedNpc!.id)}
+                          className="px-2.5 py-1 rounded bg-[#16a34a] text-white text-[10px] font-bold hover:bg-[#15803d] cursor-pointer shrink-0"
+                        >
+                          Kirim Penyelamat
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {!snap.selectedNpc.isDowned && !snap.selectedNpc.isVisitor && !isCourtNpc && snap.selectedNpc.intent === 'chase_enemy' && (
+                    <button
+                      onClick={() => engine.retreatNpcById(snap.selectedNpc!.id)}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-[#f8fafc] border border-[#94a3b8] text-[#1e293b] text-[11px] font-bold hover:bg-[#e2e8f0] cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Flag size={12} />
+                      <span>Mundur & Minta Bantuan</span>
+                    </button>
+                  )}
+
+                  {snap.selectedNpc.rareRole && (
+                    <div
+                      className="rounded-lg p-2 border flex flex-col gap-0.5 text-[#fffaf5]"
+                      style={{
+                        backgroundColor: snap.selectedNpc.rareRole.color,
+                        borderColor: 'rgba(255,255,255,0.35)',
+                      }}
+                    >
+                      <div className="text-[11px] font-bold flex items-center justify-between gap-1">
+                        <span>★ Peran Langka: {snap.selectedNpc.rareRole.name}</span>
+                        <span className="text-[9px] font-mono-num bg-black/25 px-1.5 py-0.5 rounded">
+                          Tas {snap.selectedNpc.bag.wood + snap.selectedNpc.bag.stone + snap.selectedNpc.bag.food + snap.selectedNpc.bag.gold}/{snap.selectedNpc.bagCap ?? snap.selectedNpc.rareRole.bagCap}
+                        </span>
+                      </div>
+                      <div className="text-[10px] leading-snug opacity-95">
+                        {snap.selectedNpc.rareRole.powerText}
+                      </div>
+                    </div>
+                  )}
+
+                  {(snap.selectedNpc.title || (snap.selectedNpc.buffTimer ?? 0) > 0 || snap.selectedNpc.orderedByKing) && (
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      {snap.selectedNpc.orderedByKing && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#8c5a18] text-[#fff6dc]">
+                          <Crown size={11} />
+                          <span>Titah 50% Raja / 50% NPC</span>
+                        </span>
+                      )}
                       {snap.selectedNpc.title && (
                         <span
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold text-white"
@@ -1065,6 +1277,94 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                     </div>
                   </div>
 
+                  {/* Skills, Equipped Items & Squad / Solo Controls */}
+                  {(() => {
+                    const items = snap.selectedNpc!.items ?? [];
+                    const atkBonus = items.reduce((s, it) => s + it.atkBonus, 0);
+                    const hpBonus = items.reduce((s, it) => s + it.hpBonus, 0);
+                    const mode = snap.selectedNpc!.combatMode ?? 'auto';
+                    return (
+                      <div className="border border-[#d4c3a3] bg-[#faf3e4] rounded-lg p-2 flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-[#2c2118]">Skill ({snap.selectedNpc!.abilities.length}/6) & Item ({items.length})</span>
+                          <span className="text-[10px] font-mono-num text-[#6e583d]">
+                            +{atkBonus} Serang · +{hpBonus} HP
+                          </span>
+                        </div>
+                        {items.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {items.map((it) => (
+                              <span
+                                key={it.id}
+                                title={`${it.slot} (${it.rarity}) — +${it.atkBonus} Serang, +${it.hpBonus} HP`}
+                                className="px-1.5 py-0.5 rounded text-[9px] font-bold text-white leading-tight"
+                                style={{ backgroundColor: it.color }}
+                              >
+                                {it.slot === 'weapon' ? '⚔' : it.slot === 'armor' ? '🛡' : '✦'} {it.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {!snap.selectedNpc!.isVisitor && !isCourtNpc && (
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              onClick={() => engine.forgeNpcItem(snap.selectedNpc!.id)}
+                              className="py-1 px-2 rounded text-[10px] font-semibold bg-[#92400e] text-[#fff8e6] hover:bg-[#78350f] cursor-pointer"
+                            >
+                              Tempa Item (20c)
+                            </button>
+                            <button
+                              onClick={() => engine.trainNpcSkill(snap.selectedNpc!.id)}
+                              className="py-1 px-2 rounded text-[10px] font-semibold bg-[#6d28d9] text-white hover:bg-[#5b21b6] cursor-pointer"
+                            >
+                              Latih Skill (25c)
+                            </button>
+                          </div>
+                        )}
+                        {!snap.selectedNpc!.isVisitor && !isCourtNpc && (
+                          <>
+                            <div className="flex items-center justify-between text-[10px] pt-1 border-t border-[#e3d4b8]">
+                              <span className="text-[#6e583d] font-semibold">
+                                {snap.selectedNpc!.squadName
+                                  ? `${snap.selectedNpc!.squadName} (${snap.selectedNpc!.squadRole === 'leader' ? 'Ketua' : 'Anggota'})`
+                                  : mode === 'solo'
+                                    ? 'Solo (+25% Serang)'
+                                    : 'Belum di regu'}
+                              </span>
+                              <button
+                                onClick={() => engine.joinOrCreateSquad(snap.selectedNpc!.id)}
+                                className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                  snap.selectedNpc!.squadId
+                                    ? 'bg-[#e5d8bc] text-[#4d3d2b] hover:bg-[#d6c6a5]'
+                                    : 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                                }`}
+                              >
+                                {snap.selectedNpc!.squadId ? 'Keluar Regu' : 'Buat/Gabung Regu'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#e6dac0] rounded">
+                              {([
+                                { id: 'auto', label: 'Auto' },
+                                { id: 'solo', label: 'Solo +25%' },
+                                { id: 'squad', label: 'Regu' },
+                              ] as const).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  onClick={() => engine.setNpcCombatMode(snap.selectedNpc!.id, opt.id)}
+                                  className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                                    mode === opt.id ? 'bg-[#3a2a1e] text-[#fff8e6]' : 'text-[#59442d] hover:bg-[#efe4ca]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {(snap.selectedNpc.magicPattern || snap.selectedNpc.stats) && (
                     <div className="border border-[#d4c3a3] bg-[#faf3e4] rounded-lg p-2 flex flex-col gap-1.5">
                       {snap.selectedNpc.magicPattern && (
@@ -1103,6 +1403,14 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                           </div>
                         </div>
                       )}
+                        <div className="flex items-center justify-between text-[10px] text-[#6e583d] pt-1 border-t border-[#e3d4b8] font-mono-num">
+                          <span>
+                            Tas: {snap.selectedNpc.bag.wood + snap.selectedNpc.bag.stone + snap.selectedNpc.bag.food + snap.selectedNpc.bag.gold}/{snap.selectedNpc.bagCap ?? snap.selectedNpc.rareRole?.bagCap ?? 4}
+                          </span>
+                          <span>
+                            Bos: {snap.selectedNpc.stats?.bossesSlain ?? 0} · Tolong: {snap.selectedNpc.stats?.rescuesDone ?? 0} · Ikan: {snap.selectedNpc.stats?.fishCaught ?? 0}
+                          </span>
+                        </div>
                     </div>
                   )}
 
@@ -1112,7 +1420,7 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                       <div className="flex flex-col gap-1.5">
                         <div className="text-xs font-bold text-[#2c2118]">Tugas / Pekerjaan</div>
                         <div className="grid grid-cols-3 gap-1">
-                          {(['auto', 'lumberjack', 'miner', 'farmer', 'weaver', 'crafter', 'cook', 'trader', 'guard'] as NpcJob[]).map((jobId) => {
+                          {(['auto', 'lumberjack', 'miner', 'farmer', 'fisher', 'weaver', 'crafter', 'cook', 'trader', 'guard'] as NpcJob[]).map((jobId) => {
                             const active = (snap.selectedNpc!.assignedJob ?? 'auto') === jobId;
                             return (
                               <button
@@ -1159,7 +1467,7 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
                       <div className="text-xs font-bold text-[#2c2118]">Kemampuan Unik & Sihir</div>
                       <button
                         onClick={() => engine.triggerNpcMagic(snap.selectedNpc!.id)}
@@ -1167,7 +1475,7 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                         title="Munculkan lingkaran sihir berputar sesuai warna kemampuan"
                       >
                         <Sparkles size={12} />
-                        <span>Keluarkan Sihir</span>
+                        <span>Sihir</span>
                       </button>
                     </div>
                     <div className="flex flex-col gap-1.5">
@@ -1263,6 +1571,13 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                         <span>Event Dark</span>
                       </button>
                       <button
+                        onClick={() => engine.spawnBossMonster()}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#7f1d1d] text-[#fef2f2] border border-[#dc2626] hover:bg-[#991b1b] flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Swords size={13} />
+                        <span>Panggil Bos</span>
+                      </button>
+                      <button
                         onClick={() => engine.castGrandCityBarrier()}
                         className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1b4b59] text-[#e6fcff] border border-[#4ab8c9] hover:bg-[#236070] flex items-center justify-center gap-1 cursor-pointer"
                       >
@@ -1275,6 +1590,85 @@ export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggl
                       >
                         <Award size={13} />
                         <span>Pahlawan</span>
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('aurora_mist')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#0f766e] text-[#ecfdf5] border border-[#2dd4bf] hover:bg-[#115e59] cursor-pointer"
+                      >
+                        Aurora Pulih
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('royal_tournament')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#9a3412] text-[#fff7ed] border border-[#fb923c] hover:bg-[#7c2d12] cursor-pointer"
+                      >
+                        Turnamen
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('ancient_ruins')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#713f12] text-[#fefce8] border border-[#facc15] hover:bg-[#854d0e] cursor-pointer"
+                      >
+                        Reruntuhan
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('bard_troupe')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#6b21a8] text-[#faf5ff] border border-[#c084fc] hover:bg-[#581c87] cursor-pointer"
+                      >
+                        Penyair
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('fish_migration')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#0369a1] text-[#f0f9ff] border border-[#38bdf8] hover:bg-[#075985] cursor-pointer"
+                      >
+                        Musim Ikan
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#faf3e4] border border-[#c9a646] rounded-lg p-2.5 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#5c3d0c] flex items-center gap-1">
+                        <Crown size={13} className="text-[#b8861e]" />
+                        <span>Lantai Kastil & Alun-Alun</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => engine.focusCastleFloor()}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#efe1be] border border-[#c9a646] text-[#4f3812] hover:bg-[#e5d2a4] cursor-pointer"
+                        >
+                          Kastil
+                        </button>
+                        <button
+                          onClick={() => engine.focusPlaza()}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#efe1be] border border-[#c9a646] text-[#4f3812] hover:bg-[#e5d2a4] cursor-pointer"
+                        >
+                          Alun-Alun
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => { engine.focusCastleFloor(); engine.triggerRandomEvent('royal_tribute'); }}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold gold-button cursor-pointer"
+                      >
+                        Hormat Raja
+                      </button>
+                      <button
+                        onClick={() => { engine.focusCastleFloor(); engine.triggerRandomEvent('royal_parade'); }}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold bg-[#991b1b] text-[#fff7ed] border border-[#dc2626] hover:bg-[#7f1d1d] cursor-pointer"
+                      >
+                        Parade Agung
+                      </button>
+                      <button
+                        onClick={() => { engine.focusPlaza(); engine.triggerRandomEvent('plaza_feast'); }}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold bg-[#b45309] text-[#fffbeb] border border-[#f59e0b] hover:bg-[#92400e] cursor-pointer"
+                      >
+                        Pesta Alun-Alun
+                      </button>
+                      <button
+                        onClick={() => { engine.focusPlaza(); engine.triggerRandomEvent('royal_assembly'); }}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold bg-[#1e40af] text-[#eff6ff] border border-[#60a5fa] hover:bg-[#1e3a8a] cursor-pointer"
+                      >
+                        Sidang Rakyat
                       </button>
                     </div>
                   </div>

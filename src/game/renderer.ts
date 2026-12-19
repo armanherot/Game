@@ -150,11 +150,15 @@ export function renderKingdom(
         }
       }
 
+      if (tile.floor && tile.floor !== 'none') {
+        drawRoyalFloor(ctx, engine, tile, tx, ty, sx, sy, scale, t);
+      }
+
       if (tile.road) {
         if (tile.roadType === 'player') {
           drawRoad(ctx, engine, tx, ty, sx, sy, scale);
         } else {
-          drawNpcTieredPath(ctx, tile, sx, sy, scale);
+          drawNpcTieredPath(ctx, engine, tile, tx, ty, sx, sy, scale);
         }
       }
 
@@ -171,6 +175,9 @@ export function renderKingdom(
       }
     }
   }
+
+  // Layer 1.2: Alun-Alun central royal compass medallion & live ceremonial floor markers
+  drawPlazaCenterpiece(ctx, engine, scale, t);
 
   // Hover highlight / demolish / rotated build ghost preview
   if (engine.mode === 'PLAYING') {
@@ -318,13 +325,17 @@ export function renderKingdom(
       indoorCounts.set(npc.insideBuildingId, (indoorCounts.get(npc.insideBuildingId) ?? 0) + 1);
       continue;
     }
+    if (npc.carriedByNpcId) continue;
     if (npc.x < minX - 2 || npc.x > maxX + 2 || npc.y < minY - 2 || npc.y > maxY + 2) continue;
     const sx = (npc.x - engine.camX) * scale;
     const sy = (npc.y - engine.camY) * scale;
     const selected = engine.selectedNpcId === npc.id;
+    const carriedNpc = npc.carryingNpcId
+      ? engine.npcs.find((x) => x.id === npc.carryingNpcId)
+      : undefined;
     drawList.push({
-      sortY: npc.y + 0.08,
-      draw: () => drawNpc(ctx, npc, sx, sy, scale, t, selected),
+      sortY: npc.isDowned ? npc.y - 0.05 : npc.y + 0.08,
+      draw: () => drawNpc(ctx, npc, sx, sy, scale, t, selected, carriedNpc),
     });
   }
 
@@ -501,6 +512,10 @@ export function renderKingdom(
         cutLight(engine.cityBarrier.centerX, engine.cityBarrier.centerY, engine.cityBarrier.radius + 1.2, 0.9);
       }
 
+      // Warm clarity illumination across the Alun-Alun Event Plaza & Grand Castle Floor
+      cutLight(engine.plazaCenter.x + 0.5, engine.plazaCenter.y + 0.5, 4.4, eclipseAmt > 0.2 ? 0.6 : 0.85);
+      cutLight(engine.plazaCenter.x + 0.5, engine.plazaCenter.y - 3.6, 3.8, eclipseAmt > 0.2 ? 0.58 : 0.82);
+
       ctx.drawImage(mCanvas, -width / 2, -height / 2, width, height);
 
       // Tiny crisp white specular sparkle ONLY on torch flame centers (never washes ground colors!)
@@ -627,7 +642,7 @@ function getNightFactor(dayTime: number): number {
   return (0.24 - dayTime) / 0.1;
 }
 
-// Crisp player cobblestone road (auto-connects neatly)
+// Crisp player cobblestone road (connects seamlessly to any adjacent road, bridge, or building)
 function drawRoad(
   ctx: CanvasRenderingContext2D,
   engine: KingdomEngine,
@@ -637,18 +652,22 @@ function drawRoad(
   sy: number,
   scale: number,
 ) {
-  const n = (engine.getTile(tx, ty - 1).road && engine.getTile(tx, ty - 1).roadType === 'player') || Boolean(engine.getTile(tx, ty - 1).buildingId);
-  const s = (engine.getTile(tx, ty + 1).road && engine.getTile(tx, ty + 1).roadType === 'player') || Boolean(engine.getTile(tx, ty + 1).buildingId);
-  const w = (engine.getTile(tx - 1, ty).road && engine.getTile(tx - 1, ty).roadType === 'player') || Boolean(engine.getTile(tx - 1, ty).buildingId);
-  const e = (engine.getTile(tx + 1, ty).road && engine.getTile(tx + 1, ty).roadType === 'player') || Boolean(engine.getTile(tx + 1, ty).buildingId);
+  const isConn = (nx: number, ny: number) => {
+    const nt = engine.getTile(nx, ny);
+    return nt.road || Boolean(nt.buildingId) || nt.bridge || Boolean(nt.floor && nt.floor !== 'none');
+  };
+  const n = isConn(tx, ty - 1);
+  const s = isConn(tx, ty + 1);
+  const w = isConn(tx - 1, ty);
+  const e = isConn(tx + 1, ty);
 
   ctx.fillStyle = '#cfc0a0';
   const p = scale * 0.2;
   ctx.fillRect(sx + p, sy + p, scale - p * 2, scale - p * 2);
-  if (n) ctx.fillRect(sx + p, sy, scale - p * 2, p + 1);
-  if (s) ctx.fillRect(sx + p, sy + scale - p - 1, scale - p * 2, p + 1);
-  if (w) ctx.fillRect(sx, sy + p, p + 1, scale - p * 2);
-  if (e) ctx.fillRect(sx + scale - p - 1, sy + p, p + 1, scale - p * 2);
+  if (n) ctx.fillRect(sx + p, sy - 0.5, scale - p * 2, p + 1.5);
+  if (s) ctx.fillRect(sx + p, sy + scale - p - 1, scale - p * 2, p + 1.5);
+  if (w) ctx.fillRect(sx - 0.5, sy + p, p + 1.5, scale - p * 2);
+  if (e) ctx.fillRect(sx + scale - p - 1, sy + p, p + 1.5, scale - p * 2);
 
   // Neat paved border stones
   ctx.fillStyle = 'rgba(110, 92, 68, 0.28)';
@@ -656,43 +675,292 @@ function drawRoad(
   ctx.fillRect(sx + scale * 0.54, sy + scale * 0.54, scale * 0.16, scale * 0.1);
 }
 
-// Tiered autonomous NPC paths reflecting citizen wealth (miskin / normal / kaya)
-function drawNpcTieredPath(ctx: CanvasRenderingContext2D, tile: TileData, sx: number, sy: number, scale: number) {
-  const ox = (tile.variant - 0.5) * scale * 0.12;
+// Tiered autonomous NPC paths reflecting citizen wealth — seamlessly connected with zero gaps!
+function drawNpcTieredPath(
+  ctx: CanvasRenderingContext2D,
+  engine: KingdomEngine,
+  tile: TileData,
+  tx: number,
+  ty: number,
+  sx: number,
+  sy: number,
+  scale: number,
+) {
+  const isConn = (nx: number, ny: number) => {
+    const nt = engine.getTile(nx, ny);
+    return nt.road || Boolean(nt.buildingId) || nt.bridge || Boolean(nt.floor && nt.floor !== 'none');
+  };
+  const n = isConn(tx, ty - 1);
+  const s = isConn(tx, ty + 1);
+  const w = isConn(tx - 1, ty);
+  const e = isConn(tx + 1, ty);
+
   if (tile.roadType === 'npc_rich') {
-    // Rich citizen: neat light stone & gold-trimmed brick lane
+    // Rich citizen: continuous warm light stone & gold-trimmed brick lane
+    const p = scale * 0.2;
     ctx.fillStyle = '#ddd4be';
-    drawRoundRect(ctx, sx + scale * 0.16, sy + scale * 0.16, scale * 0.68, scale * 0.68, scale * 0.08);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(176, 140, 62, 0.55)';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = '#ebe4d2';
-    ctx.fillRect(sx + scale * 0.24, sy + scale * 0.26, scale * 0.22, scale * 0.18);
-    ctx.fillRect(sx + scale * 0.52, sy + scale * 0.52, scale * 0.22, scale * 0.18);
+    ctx.fillRect(sx + p, sy + p, scale - p * 2, scale - p * 2);
+    if (n) ctx.fillRect(sx + p, sy - 0.5, scale - p * 2, p + 1.5);
+    if (s) ctx.fillRect(sx + p, sy + scale - p - 1, scale - p * 2, p + 1.5);
+    if (w) ctx.fillRect(sx - 0.5, sy + p, p + 1.5, scale - p * 2);
+    if (e) ctx.fillRect(sx + scale - p - 1, sy + p, p + 1.5, scale - p * 2);
+    // Subtle gold inner edge stripes
+    ctx.fillStyle = 'rgba(176, 140, 62, 0.5)';
+    ctx.fillRect(sx + scale * 0.26, sy + scale * 0.28, scale * 0.18, scale * 0.12);
+    ctx.fillRect(sx + scale * 0.56, sy + scale * 0.58, scale * 0.18, scale * 0.12);
     return;
   }
+
   if (tile.roadType === 'npc_normal') {
-    // Normal citizen: tidy packed warm gravel/earth trail
-    ctx.fillStyle = 'rgba(178, 146, 102, 0.78)';
-    drawRoundRect(ctx, sx + scale * 0.2, sy + scale * 0.2, scale * 0.6, scale * 0.6, scale * 0.18);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(138, 110, 74, 0.42)';
+    // Normal citizen: continuous packed warm gravel/earth trail
+    const p = scale * 0.22;
+    ctx.fillStyle = '#b59465';
+    ctx.fillRect(sx + p, sy + p, scale - p * 2, scale - p * 2);
+    if (n) ctx.fillRect(sx + p, sy - 0.5, scale - p * 2, p + 1.5);
+    if (s) ctx.fillRect(sx + p, sy + scale - p - 1, scale - p * 2, p + 1.5);
+    if (w) ctx.fillRect(sx - 0.5, sy + p, p + 1.5, scale - p * 2);
+    if (e) ctx.fillRect(sx + scale - p - 1, sy + p, p + 1.5, scale - p * 2);
+    ctx.fillStyle = 'rgba(130, 102, 66, 0.35)';
     ctx.fillRect(sx + scale * 0.34, sy + scale * 0.36, Math.max(2, scale * 0.1), Math.max(2, scale * 0.08));
     ctx.fillRect(sx + scale * 0.56, sy + scale * 0.58, Math.max(2, scale * 0.09), Math.max(2, scale * 0.08));
     return;
   }
-  // Poor citizen ('npc_poor' / 'npc'): crooked muddy uneven path
-  ctx.fillStyle = 'rgba(128, 98, 60, 0.62)';
+
+  // Poor citizen ('npc_poor' / 'npc'): continuous rustic dirt footpath (connected end-to-end!)
+  const p = scale * 0.26;
+  ctx.fillStyle = '#927046';
+  ctx.fillRect(sx + p, sy + p, scale - p * 2, scale - p * 2);
+  if (n) ctx.fillRect(sx + p, sy - 0.5, scale - p * 2, p + 1.5);
+  if (s) ctx.fillRect(sx + p, sy + scale - p - 1, scale - p * 2, p + 1.5);
+  if (w) ctx.fillRect(sx - 0.5, sy + p, p + 1.5, scale - p * 2);
+  if (e) ctx.fillRect(sx + scale - p - 1, sy + p, p + 1.5, scale - p * 2);
+  ctx.fillStyle = 'rgba(72, 52, 30, 0.35)';
+  const ox = (tile.variant - 0.5) * scale * 0.1;
+  ctx.fillRect(sx + scale * 0.36 + ox, sy + scale * 0.4, Math.max(2, scale * 0.08), Math.max(2, scale * 0.06));
+  ctx.fillRect(sx + scale * 0.54 - ox, sy + scale * 0.6, Math.max(2, scale * 0.07), Math.max(2, scale * 0.05));
+}
+
+function drawRoyalFloor(
+  ctx: CanvasRenderingContext2D,
+  engine: KingdomEngine,
+  tile: TileData,
+  tx: number,
+  ty: number,
+  sx: number,
+  sy: number,
+  scale: number,
+  _t: number,
+) {
+  const size = scale + 0.8;
+  const hasFloor = (nx: number, ny: number) => {
+    const f = engine.getTile(nx, ny).floor;
+    return Boolean(f && f !== 'none');
+  };
+  const checker = (tx + ty) % 2 === 0;
+
+  if (tile.floor === 'castle_floor' || tile.floor === 'carpet') {
+    // Raised polished ivory-marble Grand Castle Floor
+    ctx.fillStyle = checker ? '#ebe3cf' : '#dcd2b8';
+    ctx.fillRect(sx, sy, size, size);
+
+    // Subtle carved mortar grid lines
+    ctx.strokeStyle = 'rgba(130, 114, 86, 0.24)';
+    ctx.lineWidth = Math.max(1, scale * 0.025);
+    ctx.strokeRect(sx + 0.5, sy + 0.5, scale - 1, scale - 1);
+
+    // Small diamond corner inlay on alternating slabs
+    if (checker) {
+      ctx.fillStyle = 'rgba(186, 152, 76, 0.28)';
+      ctx.beginPath();
+      ctx.moveTo(sx + scale * 0.5, sy + scale * 0.36);
+      ctx.lineTo(sx + scale * 0.62, sy + scale * 0.5);
+      ctx.lineTo(sx + scale * 0.5, sy + scale * 0.64);
+      ctx.lineTo(sx + scale * 0.38, sy + scale * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Bevelled stone outer parapet border with golden corner studs
+    const nF = hasFloor(tx, ty - 1);
+    const sF = hasFloor(tx, ty + 1);
+    const wF = hasFloor(tx - 1, ty);
+    const eF = hasFloor(tx + 1, ty);
+    const edge = Math.max(2.5, scale * 0.09);
+    ctx.fillStyle = '#a39376';
+    if (!nF) ctx.fillRect(sx, sy, size, edge);
+    if (!sF) {
+      ctx.fillStyle = '#8b7a5e';
+      ctx.fillRect(sx, sy + scale - edge, size, edge + 1);
+      // Terrace drop shadow underneath southern edge
+      ctx.fillStyle = 'rgba(20, 18, 12, 0.22)';
+      ctx.fillRect(sx, sy + scale, size, Math.max(2, scale * 0.08));
+    }
+    ctx.fillStyle = '#a39376';
+    if (!wF) ctx.fillRect(sx, sy, edge, size);
+    if (!eF) ctx.fillRect(sx + scale - edge, sy, edge + 1, size);
+
+    // Subtle gold trim strip inside outer border
+    ctx.fillStyle = 'rgba(218, 178, 72, 0.6)';
+    if (!nF) ctx.fillRect(sx + edge * 0.5, sy + edge, scale - edge, Math.max(1.2, scale * 0.03));
+    if (!sF) ctx.fillRect(sx + edge * 0.5, sy + scale - edge - scale * 0.03, scale - edge, Math.max(1.2, scale * 0.03));
+    if (!wF) ctx.fillRect(sx + edge, sy + edge * 0.5, Math.max(1.2, scale * 0.03), scale - edge);
+    if (!eF) ctx.fillRect(sx + scale - edge - scale * 0.03, sy + edge * 0.5, Math.max(1.2, scale * 0.03), scale - edge);
+
+    if (tile.floor === 'carpet') {
+      // Deep royal crimson velvet carpet runner with gold embroidery
+      const pad = scale * 0.14;
+      ctx.fillStyle = '#99242d';
+      ctx.fillRect(sx + pad, sy - 0.5, scale - pad * 2, size + 0.5);
+      ctx.fillStyle = '#7d1b23';
+      ctx.fillRect(sx + pad + scale * 0.06, sy - 0.5, scale - (pad + scale * 0.06) * 2, size + 0.5);
+      ctx.fillStyle = '#ecc24d';
+      ctx.fillRect(sx + pad + scale * 0.02, sy - 0.5, Math.max(1.5, scale * 0.04), size + 0.5);
+      ctx.fillRect(sx + scale - pad - scale * 0.06, sy - 0.5, Math.max(1.5, scale * 0.04), size + 0.5);
+
+      // Gold heraldic diamond stitch along center of carpet
+      ctx.fillStyle = 'rgba(242, 206, 102, 0.62)';
+      ctx.beginPath();
+      ctx.moveTo(sx + scale * 0.5, sy + scale * 0.25);
+      ctx.lineTo(sx + scale * 0.62, sy + scale * 0.5);
+      ctx.lineTo(sx + scale * 0.5, sy + scale * 0.75);
+      ctx.lineTo(sx + scale * 0.38, sy + scale * 0.5);
+      ctx.closePath();
+      ctx.fill();
+
+      // Fringed gold tassel end at southern termination of the carpet
+      const sCarpet = engine.getTile(tx, ty + 1).floor === 'carpet';
+      if (!sCarpet) {
+        ctx.fillStyle = '#f0cc5c';
+        for (let i = 0; i < 6; i++) {
+          ctx.fillRect(sx + pad + scale * 0.04 + i * scale * 0.11, sy + scale - scale * 0.08, scale * 0.06, scale * 0.11);
+        }
+      }
+    }
+    return;
+  }
+
+  // Alun-Alun Event Plaza: warm sunlit mosaic sandstone courtyard
+  ctx.fillStyle = checker ? '#e5d6b5' : '#d8c69f';
+  ctx.fillRect(sx, sy, size, size);
+
+  ctx.strokeStyle = 'rgba(138, 110, 68, 0.22)';
+  ctx.lineWidth = Math.max(1, scale * 0.022);
+  ctx.strokeRect(sx + 0.5, sy + 0.5, scale - 1, scale - 1);
+
+  // Subtle decorative brick inlay
+  ctx.fillStyle = checker ? 'rgba(196, 166, 112, 0.24)' : 'rgba(168, 134, 86, 0.2)';
+  ctx.fillRect(sx + scale * 0.12, sy + scale * 0.12, scale * 0.32, scale * 0.32);
+  ctx.fillRect(sx + scale * 0.56, sy + scale * 0.56, scale * 0.32, scale * 0.32);
+
+  // Border frame along outer edges of the Alun-Alun
+  const nF = hasFloor(tx, ty - 1);
+  const sF = hasFloor(tx, ty + 1);
+  const wF = hasFloor(tx - 1, ty);
+  const eF = hasFloor(tx + 1, ty);
+  const edge = Math.max(2.2, scale * 0.085);
+  ctx.fillStyle = '#9e845c';
+  if (!nF) ctx.fillRect(sx, sy, size, edge);
+  if (!sF) {
+    ctx.fillRect(sx, sy + scale - edge, size, edge + 1);
+    ctx.fillStyle = 'rgba(20, 18, 12, 0.18)';
+    ctx.fillRect(sx, sy + scale, size, Math.max(1.8, scale * 0.06));
+  }
+  ctx.fillStyle = '#9e845c';
+  if (!wF) ctx.fillRect(sx, sy, edge, size);
+  if (!eF) ctx.fillRect(sx + scale - edge, sy, edge + 1, size);
+}
+
+function drawPlazaCenterpiece(
+  ctx: CanvasRenderingContext2D,
+  engine: KingdomEngine,
+  scale: number,
+  t: number,
+) {
+  const pcx = (engine.plazaCenter.x + 0.5 - engine.camX) * scale;
+  const pcy = (engine.plazaCenter.y + 0.5 - engine.camY) * scale;
+  const evtKind = engine.activeEvent?.kind;
+  const isPlazaEvent =
+    evtKind === 'festival' ||
+    evtKind === 'plaza_feast' ||
+    evtKind === 'royal_tribute' ||
+    evtKind === 'royal_parade' ||
+    evtKind === 'royal_assembly' ||
+    evtKind === 'bard_troupe' ||
+    evtKind === 'royal_tournament' ||
+    evtKind === 'sacred_blessing' ||
+    evtKind === 'heroic_awakening';
+
+  ctx.save();
+  // Carved royal sun/compass medallion inset into the Alun-Alun floor
+  const rOuter = scale * 1.48;
+  ctx.strokeStyle = isPlazaEvent ? 'rgba(218, 165, 32, 0.72)' : 'rgba(156, 122, 62, 0.45)';
+  ctx.lineWidth = Math.max(2, scale * 0.07);
   ctx.beginPath();
-  ctx.ellipse(sx + scale * 0.42 + ox, sy + scale * 0.5, scale * 0.28, scale * 0.19, 0.28, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(98, 74, 44, 0.48)';
+  ctx.arc(pcx, pcy, rOuter, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(232, 206, 146, 0.35)';
   ctx.beginPath();
-  ctx.ellipse(sx + scale * 0.68, sy + scale * 0.58 - ox * 0.6, scale * 0.17, scale * 0.12, -0.35, 0, Math.PI * 2);
+  ctx.arc(pcx, pcy, rOuter * 0.88, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = 'rgba(84, 66, 42, 0.5)';
-  ctx.fillRect(sx + scale * 0.25, sy + scale * 0.64, Math.max(2, scale * 0.06), Math.max(2, scale * 0.05));
+
+  // 8-point compass star etched in stone & muted gold
+  ctx.fillStyle = isPlazaEvent ? 'rgba(220, 174, 52, 0.58)' : 'rgba(164, 128, 64, 0.32)';
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i * Math.PI) / 8 + (isPlazaEvent ? Math.sin(t * 0.6) * 0.03 : 0);
+    const rad = i % 2 === 0 ? rOuter * 0.82 : rOuter * 0.32;
+    const px = pcx + Math.cos(a) * rad;
+    const py = pcy + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#c89b32';
+  ctx.lineWidth = Math.max(1.4, scale * 0.04);
+  ctx.beginPath();
+  ctx.arc(pcx, pcy, scale * 0.28, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Subtle celebratory golden glow ring during active public events
+  if (isPlazaEvent) {
+    const pulse = 0.55 + Math.sin(t * 3.2) * 0.25;
+    const accent = engine.activeEvent?.accentColor ?? '#e5a922';
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.36 * pulse;
+    ctx.lineWidth = Math.max(2, scale * 0.08);
+    ctx.beginPath();
+    ctx.arc(pcx, pcy, rOuter + scale * (0.15 + Math.sin(t * 2.4) * 0.08), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // Faint ceremonial golden lineup guide dots during royal tribute / parade / salute
+  const isCeremony =
+    evtKind === 'royal_tribute' ||
+    evtKind === 'royal_parade' ||
+    engine.npcs.some((n) => n.intent === 'salute_line' && (n.saluteTimer ?? 0) > 0);
+  if (isCeremony) {
+    const palace = engine.buildings.find((b) => b.kind === 'palace') ?? engine.buildings.find((b) => b.kind === 'hall');
+    const centerX = (palace ? palace.tx : 0) + 0.5;
+    const startY = (palace ? palace.ty : -5) + 1.5;
+    const rows = Math.max(6, Math.min(10, Math.ceil(engine.npcs.filter((n) => !n.isVisitor).length / 2)));
+    const pulse = 0.45 + 0.3 * Math.sin(t * 3.6);
+    ctx.fillStyle = `rgba(224, 178, 56, ${pulse.toFixed(2)})`;
+    for (let r = 0; r < rows; r++) {
+      for (const side of [-1, 1]) {
+        const dx = (centerX + side * 1.22 - engine.camX) * scale;
+        const dy = (startY + r * 0.72 - engine.camY) * scale;
+        ctx.beginPath();
+        ctx.ellipse(dx, dy + scale * 0.04, scale * 0.16, scale * 0.075, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.restore();
 }
 
 function drawWall(ctx: CanvasRenderingContext2D, sx: number, sy: number, scale: number) {
@@ -2036,11 +2304,111 @@ function drawNpc(
   scale: number,
   t: number,
   selected: boolean,
+  carriedNpc?: NpcEntity,
 ) {
+  // Downed NPC lies flat sideways on the ground waiting to be carried & rescued!
+  if (npc.isDowned) {
+    const pulse = 0.5 + 0.5 * Math.sin(t * 5.2);
+    ctx.save();
+    ctx.strokeStyle = `rgba(239, 68, 68, ${0.42 + pulse * 0.45})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.03, scale * (0.42 + pulse * 0.14), scale * (0.19 + pulse * 0.06), 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (selected) {
+      ctx.strokeStyle = '#ffd966';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + scale * 0.03, scale * 0.56, scale * 0.25, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = 'rgba(18, 22, 14, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.05, scale * 0.34, scale * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotate character horizontally to lie on the ground
+    ctx.translate(sx, sy - scale * 0.06);
+    ctx.rotate(npc.facing >= 0 ? Math.PI * 0.48 : -Math.PI * 0.48);
+
+    ctx.fillStyle = npc.hitFlash > 0 ? '#ffffff' : npc.tunicColor;
+    drawRoundRect(ctx, -scale * 0.16, -scale * 0.36, scale * 0.32, scale * 0.35, scale * 0.08);
+    ctx.fill();
+
+    ctx.fillStyle = npc.skinColor;
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.48, scale * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hat / hair accent
+    ctx.fillStyle = npc.hatColor;
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.53, scale * 0.16, Math.PI, 0);
+    ctx.fill();
+
+    // Closed tired eyes
+    ctx.strokeStyle = '#241911';
+    ctx.lineWidth = Math.max(1.2, scale * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(scale * 0.02, -scale * 0.49);
+    ctx.lineTo(scale * 0.09, -scale * 0.49);
+    ctx.stroke();
+    ctx.restore();
+
+    // Bobbing red/white SOS marker above downed NPC
+    const labelY = sy - scale * 0.52 - Math.sin(t * 4) * scale * 0.06;
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.round(scale * 0.22))}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = 'rgba(20, 10, 10, 0.9)';
+    ctx.strokeText('✚ Pingsan', sx, labelY);
+    ctx.fillStyle = pulse > 0.5 ? '#fecaca' : '#f87171';
+    ctx.fillText('✚ Pingsan', sx, labelY);
+    ctx.restore();
+    return;
+  }
+
   const talking = (npc.talkTimer ?? 0) > 0;
   const saluting = npc.intent === 'salute_line' && (npc.saluteTimer ?? 0) > 0;
+  const evAct = (npc.eventActionTimer ?? 0) > 0 ? (npc.eventAction ?? 'none') : 'none';
   const moving = !talking && Math.hypot(npc.targetX - npc.x, npc.targetY - npc.y) > 0.15;
-  const bob = moving ? Math.abs(Math.sin(npc.walkPhase)) * scale * 0.09 : 0;
+  const phase = npc.id.length * 1.37 + (npc.id.charCodeAt(npc.id.length - 1) || 0) * 0.21;
+
+  let bob = moving ? Math.abs(Math.sin(npc.walkPhase)) * scale * 0.09 : 0;
+  let tilt = 0;
+  let kneelDrop = 0;
+  let swayX = 0;
+  if (!moving && evAct !== 'none') {
+    if (evAct === 'cheer') {
+      bob = Math.abs(Math.sin(t * 9.5 + phase)) * scale * 0.18;
+    } else if (evAct === 'dance') {
+      bob = Math.abs(Math.sin(t * 7.2 + phase)) * scale * 0.12;
+      swayX = Math.sin(t * 5.4 + phase) * scale * 0.09;
+      tilt = Math.sin(t * 5.4 + phase) * 0.16;
+    } else if (evAct === 'bow' || evAct === 'present_gift') {
+      tilt = 0.34 + Math.sin(t * 2.2 + phase) * 0.06;
+      kneelDrop = scale * 0.05;
+    } else if (evAct === 'kneel') {
+      kneelDrop = scale * 0.16;
+      tilt = 0.14;
+    } else if (evAct === 'applaud') {
+      bob = Math.abs(Math.sin(t * 6.5 + phase)) * scale * 0.065;
+    } else if (evAct === 'spar') {
+      swayX = Math.sin(t * 11 + phase) * scale * 0.12;
+      tilt = Math.sin(t * 11 + phase) * 0.22;
+      bob = Math.abs(Math.sin(t * 11 + phase)) * scale * 0.08;
+    } else if (evAct === 'pray') {
+      bob = Math.sin(t * 2.6 + phase) * scale * 0.03;
+      kneelDrop = scale * 0.06;
+    } else if (evAct === 'debate') {
+      tilt = Math.sin(t * 4.5 + phase) * 0.1;
+      bob = Math.abs(Math.sin(t * 5.0 + phase)) * scale * 0.04;
+    }
+  }
   const sq = npc.squash * 0.24;
 
   // Rotating colorful unique procedural magic circle beneath NPC boots
@@ -2050,6 +2418,7 @@ function drawNpc(
   const showAmbient =
     selected ||
     hasBuff ||
+    Boolean(npc.rareRole) ||
     npc.role === 'Putri' ||
     npc.role === 'Pendeta' ||
     npc.role === 'Ksatria' ||
@@ -2060,21 +2429,21 @@ function drawNpc(
     npc.intent === 'socialize' ||
     npc.intent === 'patrol' ||
     npc.intent === 'chase_enemy' ||
-    npc.intent === 'cast_grand_magic';
+    npc.intent === 'cast_grand_magic' ||
+    npc.intent === 'fish';
   const magicIntensity = activeCast
     ? Math.min(1, 0.58 + Math.min(1, (npc.magicTimer ?? 0) * 0.9) * 0.42)
-    : selected || hasBuff
-      ? 0.65
+    : selected || hasBuff || npc.rareRole
+      ? 0.68
       : showAmbient
         ? 0.36
         : 0.2;
-  const phase = npc.id.length * 1.37 + (npc.id.charCodeAt(npc.id.length - 1) || 0) * 0.21;
-  const circleRadius = scale * (npc.intent === 'cast_grand_magic' ? 1.05 : activeCast ? 0.68 : selected ? 0.54 : 0.44);
-  drawMagicCircle(ctx, sx, sy + scale * 0.04, circleRadius, abilityColor, t, phase, magicIntensity, npc.magicPattern);
+  const circleRadius = scale * (npc.intent === 'cast_grand_magic' ? 1.05 : activeCast ? 0.68 : selected || npc.rareRole ? 0.56 : 0.44);
+  drawMagicCircle(ctx, sx, sy + scale * 0.04, circleRadius, npc.rareRole?.color ?? abilityColor, t, phase, magicIntensity, npc.magicPattern);
 
   // Subtle salute stance shimmer
-  if (saluting && !moving) {
-    ctx.strokeStyle = 'rgba(245, 206, 98, 0.72)';
+  if ((saluting || evAct === 'kneel' || evAct === 'bow' || evAct === 'pray') && !moving) {
+    ctx.strokeStyle = evAct === 'pray' ? 'rgba(255, 240, 150, 0.8)' : 'rgba(245, 206, 98, 0.72)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.ellipse(sx, sy + scale * 0.04, scale * 0.3, scale * 0.14, 0, 0, Math.PI * 2);
@@ -2095,8 +2464,9 @@ function drawNpc(
   ctx.fill();
 
   ctx.save();
-  ctx.translate(sx, sy - bob);
-  ctx.scale(npc.facing * (1 + sq), 1 - sq);
+  ctx.translate(sx + swayX, sy - bob + kneelDrop);
+  ctx.scale(npc.facing * (1 + sq), (evAct === 'kneel' && !moving ? 0.82 : 1) - sq);
+  if (tilt !== 0) ctx.rotate(tilt);
 
   // Body tunic
   ctx.fillStyle = npc.hitFlash > 0 ? '#ffffff' : npc.tunicColor;
@@ -2227,16 +2597,161 @@ function drawNpc(
   ctx.fillStyle = '#241911';
   ctx.fillRect(scale * 0.04, -scale * 0.49, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
 
-  // Carried resource bundle
+  // Carried resource bundle (extra glowing golden sack for Kantong Tanpa Batas!)
   const totalBag = npc.bag.wood + npc.bag.stone + npc.bag.food + npc.bag.gold;
-  if (totalBag > 0 && npc.role !== 'Saudagar') {
+  if (npc.rareRole?.id === 'kantong_tak_terbatas') {
+    const sackSize = scale * (totalBag > 8 ? 0.16 : 0.13);
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(-scale * 0.22, -scale * 0.22, sackSize, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (totalBag > 0 && npc.role !== 'Saudagar') {
     ctx.fillStyle = npc.bag.gold > 0 ? '#e5b232' : npc.bag.wood > 0 ? '#8c5a32' : npc.bag.food > 0 ? '#69a642' : '#969da3';
     ctx.beginPath();
     ctx.arc(-scale * 0.2, -scale * 0.22, scale * 0.09, 0, Math.PI * 2);
     ctx.fill();
   }
 
+  // Fishing rod, line & bobber when NPC is fishing!
+  if (npc.intent === 'fish') {
+    const rodBob = Math.sin(t * 3.8 + phase) * scale * 0.03;
+    ctx.strokeStyle = '#7c4a21';
+    ctx.lineWidth = Math.max(1.8, scale * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(scale * 0.12, -scale * 0.24);
+    ctx.lineTo(scale * 0.56, -scale * 0.52 + rodBob);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(235, 248, 255, 0.85)';
+    ctx.lineWidth = Math.max(1, scale * 0.025);
+    ctx.beginPath();
+    ctx.moveTo(scale * 0.56, -scale * 0.52 + rodBob);
+    ctx.lineTo(scale * 0.58, scale * 0.04 + Math.sin(t * 5.2 + phase) * scale * 0.02);
+    ctx.stroke();
+    // Red-white fishing bobber + water ripple
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(scale * 0.58, scale * 0.04 + Math.sin(t * 5.2 + phase) * scale * 0.02, Math.max(2, scale * 0.055), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(200, 240, 255, 0.6)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    const rr = ((t * 0.9 + phase) % 1) * scale * 0.24 + scale * 0.06;
+    ctx.ellipse(scale * 0.58, scale * 0.06, rr, rr * 0.45, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Event action props held by NPC (tribute gift box, salute sword, applaud glow!)
+  if (!moving && evAct === 'present_gift') {
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.2;
+    drawRoundRect(ctx, scale * 0.14, -scale * 0.3, scale * 0.22, scale * 0.18, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(scale * 0.23, -scale * 0.3, scale * 0.04, scale * 0.18);
+  } else if (!moving && (evAct === 'salute' || evAct === 'spar')) {
+    const bladeAng = evAct === 'spar' ? -0.9 + Math.sin(t * 14 + phase) * 0.7 : -0.35;
+    ctx.save();
+    ctx.translate(scale * 0.16, -scale * 0.24);
+    ctx.rotate(bladeAng);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(-scale * 0.03, -scale * 0.42, scale * 0.06, scale * 0.36);
+    ctx.fillStyle = '#d4a63a';
+    ctx.fillRect(-scale * 0.09, -scale * 0.08, scale * 0.18, scale * 0.05);
+    ctx.restore();
+  }
+
   ctx.restore();
+
+  // Overhead expressive glyph for NPC event actions
+  if (!moving && evAct !== 'none' && !npc.bubble) {
+    const glyph =
+      evAct === 'applaud' ? '♪'
+        : evAct === 'dance' ? '♫'
+          : evAct === 'cheer' ? '✦'
+            : evAct === 'present_gift' ? '♛'
+              : evAct === 'pray' ? '✧'
+                : '';
+    if (glyph) {
+      const floatY = sy - scale * 0.78 - bob + Math.sin(t * 5 + phase) * scale * 0.06;
+      ctx.save();
+      ctx.font = `700 ${Math.max(11, Math.round(scale * 0.28))}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(20, 14, 8, 0.75)';
+      ctx.strokeText(glyph, sx, floatY);
+      ctx.fillStyle = evAct === 'dance' ? '#f472b6' : evAct === 'applaud' ? '#c084fc' : '#fde047';
+      ctx.fillText(glyph, sx, floatY);
+      ctx.restore();
+    }
+  }
+
+  // Waving white surrender flag when retreating from a boss!
+  if (npc.intent === 'retreat_boss') {
+    const wave = Math.sin(t * 9.5 + phase) * scale * 0.06;
+    const fx = sx + npc.facing * scale * 0.22;
+    const fy = sy - scale * 0.28 - bob;
+    ctx.save();
+    ctx.strokeStyle = '#6b4226';
+    ctx.lineWidth = Math.max(1.5, scale * 0.045);
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx, fy - scale * 0.44);
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - scale * 0.44);
+    ctx.lineTo(fx + npc.facing * scale * 0.28, fy - scale * 0.37 + wave);
+    ctx.lineTo(fx + npc.facing * scale * 0.26, fy - scale * 0.23 + wave * 0.8);
+    ctx.lineTo(fx, fy - scale * 0.24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw carried unconscious NPC horizontally across the rescuer's shoulders!
+  if (carriedNpc) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.04, scale * 0.36, scale * 0.16, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.translate(sx, sy - scale * 0.68 - bob);
+    ctx.rotate(Math.PI * 0.5);
+    ctx.fillStyle = carriedNpc.tunicColor;
+    drawRoundRect(ctx, -scale * 0.13, -scale * 0.28, scale * 0.26, scale * 0.32, scale * 0.07);
+    ctx.fill();
+    ctx.fillStyle = carriedNpc.skinColor;
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.38, scale * 0.125, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = carriedNpc.hatColor;
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.42, scale * 0.13, Math.PI, 0);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.font = `700 ${Math.max(8, Math.round(scale * 0.19))}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = 'rgba(10, 24, 14, 0.88)';
+    ctx.strokeText('✚ Membopong', sx, sy - scale * 0.96 - bob);
+    ctx.fillStyle = '#86efac';
+    ctx.fillText('✚ Membopong', sx, sy - scale * 0.96 - bob);
+    ctx.restore();
+  }
 
   // Crisp health bar above injured NPCs
   if (npc.maxHp && npc.hp !== undefined && npc.hp < npc.maxHp) {
@@ -2244,43 +2759,202 @@ function drawNpc(
     const bw = Math.max(18, scale * 0.52);
     const bh = Math.max(3, scale * 0.09);
     const bx = sx - bw * 0.5;
-    const by = sy - scale * 0.76 - bob;
+    const by = sy - scale * (carriedNpc ? 1.12 : 0.76) - bob;
     ctx.fillStyle = 'rgba(18, 12, 10, 0.78)';
     ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
     ctx.fillStyle = ratio > 0.5 ? '#5ec963' : ratio > 0.25 ? '#f0b842' : '#e0483e';
     ctx.fillRect(bx, by, bw * ratio, bh);
   }
 
-  // Earned heroic / legendary title crest above NPC
-  if (npc.title && (npc.titleTier === 'hero' || npc.titleTier === 'legend' || selected)) {
+  // Subtle squad ring indicator beneath squad members
+  if (npc.squadId) {
+    const squadHue = npc.squadRole === 'leader' ? '#f59e0b' : '#38bdf8';
     ctx.save();
-    ctx.font = `700 ${Math.max(8, Math.round(scale * 0.22))}px system-ui, -apple-system, sans-serif`;
+    ctx.strokeStyle = squadHue;
+    ctx.lineWidth = npc.squadRole === 'leader' ? 2 : 1.3;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.05, scale * 0.31, scale * 0.145, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Earned heroic / legendary title or ultra-rare role crest above NPC
+  const crestLabel = (npc.rareRole ? `★ ${npc.rareRole.badge}` : npc.title ?? '').trim();
+  const crestColor = npc.rareRole?.color ?? npc.titleColor ?? '#fde047';
+  if (!carriedNpc && crestLabel && (Boolean(npc.rareRole) || npc.titleTier === 'hero' || npc.titleTier === 'legend' || selected)) {
+    ctx.save();
+    ctx.font = `700 ${Math.max(8, Math.round(scale * 0.21))}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const ty = sy - scale * (npc.maxHp && npc.hp !== undefined && npc.hp < npc.maxHp ? 0.94 : 0.86) - bob;
+    const ty = sy - scale * (npc.maxHp && npc.hp !== undefined && npc.hp < npc.maxHp ? 0.96 : 0.86) - bob;
     ctx.lineWidth = 2.6;
-    ctx.strokeStyle = 'rgba(20, 14, 10, 0.82)';
-    ctx.strokeText(npc.title, sx, ty);
-    ctx.fillStyle = npc.titleColor ?? '#ffd966';
-    ctx.fillText(npc.title, sx, ty);
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.86)';
+    ctx.strokeText(crestLabel, sx, ty);
+    ctx.fillStyle = crestColor;
+    ctx.fillText(crestLabel, sx, ty);
     ctx.restore();
   }
 }
 
 function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, sx: number, sy: number, scale: number) {
-  const bob = Math.abs(Math.sin(e.bobPhase)) * scale * 0.12;
-  const sq = e.squash * 0.28;
+  const isBoss = Boolean(e.isBoss);
+  const bob = Math.abs(Math.sin(e.bobPhase)) * scale * (isBoss ? 0.14 : 0.12);
+  const sq = e.squash * (isBoss ? 0.2 : 0.28);
 
-  ctx.fillStyle = 'rgba(20, 18, 12, 0.26)';
+  // Menacing pulsing boss aura ring on ground
+  if (isBoss) {
+    const pulse = 1 + Math.sin(e.bobPhase * 1.4) * 0.08;
+    ctx.save();
+    ctx.fillStyle = hexToRgba(e.color, 0.18);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.05, scale * 0.72 * pulse, scale * 0.3 * pulse, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = Math.max(1.8, scale * 0.055);
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.05, scale * 0.62 * pulse, scale * 0.26 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.fillStyle = isBoss ? 'rgba(18, 10, 10, 0.42)' : 'rgba(20, 18, 12, 0.26)';
   ctx.beginPath();
-  ctx.ellipse(sx, sy + scale * 0.04, scale * 0.2, scale * 0.09, 0, 0, Math.PI * 2);
+  ctx.ellipse(sx, sy + scale * 0.04, scale * (isBoss ? 0.48 : 0.2), scale * (isBoss ? 0.19 : 0.09), 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
   ctx.translate(sx, sy - bob);
   ctx.scale(1 + sq, 1 - sq);
 
-  if (e.kind === 'slime') {
+  if (e.kind === 'ogre_boss') {
+    const bScale = 1.65;
+    ctx.scale(bScale, bScale);
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
+    drawRoundRect(ctx, -scale * 0.28, -scale * 0.56, scale * 0.56, scale * 0.54, scale * 0.12);
+    ctx.fill();
+    // Shoulders & club
+    ctx.fillStyle = '#5c2c16';
+    ctx.fillRect(-scale * 0.36, -scale * 0.48, scale * 0.14, scale * 0.34);
+    ctx.fillRect(scale * 0.22, -scale * 0.48, scale * 0.14, scale * 0.34);
+    ctx.fillStyle = '#472a1a';
+    ctx.fillRect(scale * 0.32, -scale * 0.78, scale * 0.12, scale * 0.56);
+    // Head + horns + crown
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#9f5730';
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.62, scale * 0.19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fde68a';
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.16, -scale * 0.72);
+    ctx.lineTo(-scale * 0.28, -scale * 0.92);
+    ctx.lineTo(-scale * 0.06, -scale * 0.76);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(scale * 0.16, -scale * 0.72);
+    ctx.lineTo(scale * 0.28, -scale * 0.92);
+    ctx.lineTo(scale * 0.06, -scale * 0.76);
+    ctx.closePath();
+    ctx.fill();
+    // Glowing angry eyes
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-scale * 0.1, -scale * 0.66, Math.max(2, scale * 0.055), Math.max(2, scale * 0.045));
+    ctx.fillRect(scale * 0.04, -scale * 0.66, Math.max(2, scale * 0.055), Math.max(2, scale * 0.045));
+  } else if (e.kind === 'dragon_whelp') {
+    const bScale = 1.7;
+    ctx.scale(bScale, bScale);
+    const wingFlap = Math.sin(e.bobPhase * 2.1) * scale * 0.08;
+    // Wings
+    ctx.fillStyle = '#7f1d1d';
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.12, -scale * 0.36);
+    ctx.lineTo(-scale * 0.56, -scale * 0.68 + wingFlap);
+    ctx.lineTo(-scale * 0.42, -scale * 0.22 + wingFlap * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(scale * 0.12, -scale * 0.36);
+    ctx.lineTo(scale * 0.56, -scale * 0.68 + wingFlap);
+    ctx.lineTo(scale * 0.42, -scale * 0.22 + wingFlap * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    // Body + fiery belly
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
+    drawRoundRect(ctx, -scale * 0.22, -scale * 0.52, scale * 0.44, scale * 0.48, scale * 0.12);
+    ctx.fill();
+    ctx.fillStyle = '#f59e0b';
+    drawRoundRect(ctx, -scale * 0.12, -scale * 0.38, scale * 0.24, scale * 0.28, scale * 0.06);
+    ctx.fill();
+    // Head + horns
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#b91c1c';
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.62, scale * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(-scale * 0.14, -scale * 0.85, scale * 0.06, scale * 0.16);
+    ctx.fillRect(scale * 0.08, -scale * 0.85, scale * 0.06, scale * 0.16);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-scale * 0.09, -scale * 0.65, Math.max(2, scale * 0.05), Math.max(2, scale * 0.045));
+    ctx.fillRect(scale * 0.04, -scale * 0.65, Math.max(2, scale * 0.05), Math.max(2, scale * 0.045));
+  } else if (e.kind === 'lich_king') {
+    const bScale = 1.65;
+    ctx.scale(bScale, bScale);
+    // Cloak
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#3b0764';
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.26, -scale * 0.02);
+    ctx.lineTo(-scale * 0.2, -scale * 0.6);
+    ctx.quadraticCurveTo(0, -scale * 0.82, scale * 0.2, -scale * 0.6);
+    ctx.lineTo(scale * 0.26, -scale * 0.02);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#c084fc';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // Skull + royal dark crown + floating orb
+    ctx.fillStyle = '#ede9fe';
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.6, scale * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.14, -scale * 0.7);
+    ctx.lineTo(-scale * 0.12, -scale * 0.88);
+    ctx.lineTo(0, -scale * 0.78);
+    ctx.lineTo(scale * 0.12, -scale * 0.88);
+    ctx.lineTo(scale * 0.14, -scale * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(scale * 0.3, -scale * 0.48 + Math.sin(e.bobPhase * 2) * scale * 0.05, scale * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-scale * 0.08, -scale * 0.62, Math.max(2, scale * 0.045), Math.max(2, scale * 0.045));
+    ctx.fillRect(scale * 0.04, -scale * 0.62, Math.max(2, scale * 0.045), Math.max(2, scale * 0.045));
+  } else if (e.kind === 'titan_golem') {
+    const bScale = 1.82;
+    ctx.scale(bScale, bScale);
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
+    drawRoundRect(ctx, -scale * 0.3, -scale * 0.64, scale * 0.6, scale * 0.6, scale * 0.1);
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-scale * 0.42, -scale * 0.56, scale * 0.16, scale * 0.42);
+    ctx.fillRect(scale * 0.26, -scale * 0.56, scale * 0.16, scale * 0.42);
+    // Golden ancient rune core
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(0, -scale * 0.36, scale * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-scale * 0.12, -scale * 0.56, Math.max(2, scale * 0.06), Math.max(2, scale * 0.045));
+    ctx.fillRect(scale * 0.06, -scale * 0.56, Math.max(2, scale * 0.06), Math.max(2, scale * 0.045));
+  } else if (e.kind === 'slime') {
     ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
     ctx.beginPath();
     ctx.arc(0, -scale * 0.14, scale * 0.2, Math.PI, 0);
@@ -2363,25 +3037,53 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, sx: number, sy
     }
   }
 
-  // Eyes matched to species
-  ctx.fillStyle = e.kind === 'wolf' ? '#ffbc42' : e.kind === 'wraith' ? '#8bf6ff' : e.kind === 'golem' ? '#5ee8cf' : '#1e1612';
-  const eyeY =
-    e.kind === 'slime' ? -scale * 0.18
-      : e.kind === 'wolf' ? -scale * 0.33
-        : e.kind === 'golem' ? -scale * 0.48
-          : e.kind === 'wraith' ? -scale * 0.48
-            : -scale * 0.46;
-  const eyeX = e.kind === 'wolf' ? -scale * 0.24 : -scale * 0.07;
-  const eyeGap = e.kind === 'wolf' ? scale * 0.07 : scale * 0.1;
-  ctx.fillRect(eyeX, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
-  ctx.fillRect(eyeX + eyeGap, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
+  // Eyes matched to regular species (bosses draw their own eyes above)
+  if (!isBoss) {
+    ctx.fillStyle = e.kind === 'wolf' ? '#ffbc42' : e.kind === 'wraith' ? '#8bf6ff' : e.kind === 'golem' ? '#5ee8cf' : '#1e1612';
+    const eyeY =
+      e.kind === 'slime' ? -scale * 0.18
+        : e.kind === 'wolf' ? -scale * 0.33
+          : e.kind === 'golem' ? -scale * 0.48
+            : e.kind === 'wraith' ? -scale * 0.48
+              : -scale * 0.46;
+    const eyeX = e.kind === 'wolf' ? -scale * 0.24 : -scale * 0.07;
+    const eyeGap = e.kind === 'wolf' ? scale * 0.07 : scale * 0.1;
+    ctx.fillRect(eyeX, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
+    ctx.fillRect(eyeX + eyeGap, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
+  }
 
   ctx.restore();
 
-  // Subtle HP pips
-  for (let i = 0; i < e.maxHp; i++) {
-    ctx.fillStyle = i < e.hp ? (e.isMonster ? '#e09a3d' : '#e05a4d') : 'rgba(20, 20, 20, 0.35)';
-    ctx.fillRect(sx - (e.maxHp * 4) + i * 8, sy - scale * 0.68, 6, 3);
+  // Proportional HP bar for bosses & high-HP monsters (fixes wide pip overflow bug!)
+  if (isBoss || e.maxHp > 6) {
+    const ratio = Math.max(0, Math.min(1, e.hp / Math.max(1, e.maxHp)));
+    const bw = Math.max(isBoss ? 54 : 30, scale * (isBoss ? 1.45 : 0.78));
+    const bh = Math.max(isBoss ? 6 : 4, scale * (isBoss ? 0.14 : 0.095));
+    const bx = sx - bw * 0.5;
+    const by = sy - scale * (isBoss ? 1.65 : 0.72) - bob;
+    ctx.fillStyle = 'rgba(15, 10, 10, 0.85)';
+    ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    ctx.fillStyle = isBoss ? '#ef4444' : '#e09a3d';
+    ctx.fillRect(bx, by, bw * ratio, bh);
+    if (isBoss) {
+      ctx.save();
+      ctx.font = `800 ${Math.max(9, Math.round(scale * 0.25))}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(18, 10, 10, 0.92)';
+      const title = `♛ ${e.name}`;
+      ctx.strokeText(title, sx, by - 3);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(title, sx, by - 3);
+      ctx.restore();
+    }
+  } else {
+    // Crisp HP pips for small enemies
+    for (let i = 0; i < e.maxHp; i++) {
+      ctx.fillStyle = i < e.hp ? (e.isMonster ? '#e09a3d' : '#e05a4d') : 'rgba(20, 20, 20, 0.35)';
+      ctx.fillRect(sx - e.maxHp * 4 + i * 8, sy - scale * 0.68 - bob, 6, 3);
+    }
   }
 }
 

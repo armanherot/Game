@@ -31,6 +31,7 @@ export type TileProp =
   | 'ruin';
 
 export type RoadType = 'none' | 'player' | 'npc' | 'npc_poor' | 'npc_normal' | 'npc_rich';
+export type FloorType = 'none' | 'castle_floor' | 'carpet' | 'plaza';
 
 export interface TileData {
   x: number;
@@ -45,6 +46,7 @@ export interface TileData {
   buildingId: string | null;
   road: boolean;
   roadType: RoadType;
+  floor?: FloorType;
   bridge: boolean;
   wall: boolean;
   torch: boolean;
@@ -225,6 +227,7 @@ export type NpcJob =
   | 'lumberjack'
   | 'miner'
   | 'farmer'
+  | 'fisher'
   | 'weaver'
   | 'crafter'
   | 'cook'
@@ -236,12 +239,33 @@ export const NPC_JOB_LABELS: Record<NpcJob, string> = {
   lumberjack: 'Menebang',
   miner: 'Menambang',
   farmer: 'Bertani',
+  fisher: 'Memancing',
   weaver: 'Merajut',
   crafter: 'Merakit',
   cook: 'Memasak',
   trader: 'Berdagang',
   guard: 'Berpatroli',
 };
+
+export type RareRoleId =
+  | 'pengintai'
+  | 'pengembara'
+  | 'kantong_tak_terbatas'
+  | 'komandan_regu'
+  | 'raja_kail'
+  | 'alkemis_fajar'
+  | 'pandai_bintang';
+
+export interface RareRoleInfo {
+  id: RareRoleId;
+  name: string;
+  badge: string;
+  powerText: string;
+  color: string;
+  bagCap: number;
+  wanderRadius: number;
+  speedMult: number;
+}
 
 export type NpcIntent =
   | 'idle'
@@ -262,9 +286,27 @@ export type NpcIntent =
   | 'salute_line'
   | 'event_coord'
   | 'cast_grand_magic'
+  | 'fish'
   | 'enter_building'
   | 'shelter_indoor'
-  | 'flee_monster';
+  | 'flee_monster'
+  | 'downed'
+  | 'rescue_npc'
+  | 'carry_npc'
+  | 'retreat_boss';
+
+export type NpcEventAction =
+  | 'none'
+  | 'bow'
+  | 'kneel'
+  | 'cheer'
+  | 'dance'
+  | 'salute'
+  | 'present_gift'
+  | 'applaud'
+  | 'spar'
+  | 'pray'
+  | 'debate';
 
 export interface SpeechBubble {
   text: string;
@@ -329,6 +371,42 @@ export interface NpcEntity {
   insideBuildingId?: string | null;
   insideTimer?: number;
   attackedCooldown?: number;
+  attackCooldown?: number;
+  rareRole?: RareRoleInfo | null;
+  bagCap?: number;
+  orderedByKing?: boolean;
+  royalSplitToggle?: boolean;
+  fishingTimer?: number;
+  fishingWaterTile?: { x: number; y: number } | null;
+  level?: number;
+  xp?: number;
+  items?: NpcItem[];
+  squadId?: string | null;
+  squadName?: string | null;
+  squadRole?: 'leader' | 'member' | 'solo';
+  combatMode?: 'auto' | 'solo' | 'squad';
+  isDowned?: boolean;
+  downedBy?: string | null;
+  carriedByNpcId?: string | null;
+  carryingNpcId?: string | null;
+  retreatCooldown?: number;
+  eventAction?: NpcEventAction;
+  eventActionTimer?: number;
+  eventLabel?: string;
+}
+
+export type NpcItemSlot = 'weapon' | 'armor' | 'charm';
+
+export interface NpcItem {
+  id: string;
+  name: string;
+  slot: NpcItemSlot;
+  rarity: 'biasa' | 'langka' | 'epik';
+  atkBonus: number;
+  hpBonus: number;
+  speedBonus: number;
+  color: string;
+  source?: string;
 }
 
 export type MagicPatternStyle = 'star' | 'polygon' | 'spiral' | 'petals' | 'runic' | 'orbit_shards';
@@ -366,6 +444,7 @@ export type NpcTitleTier = 'none' | 'notable' | 'hero' | 'legend';
 
 export interface NpcStats {
   monstersSlain: number;
+  bossesSlain?: number;
   enemiesRepelled: number;
   tradesDone: number;
   resourcesGathered: number;
@@ -373,6 +452,9 @@ export interface NpcStats {
   spellsCast: number;
   socialChats: number;
   prayersDone: number;
+  fishCaught?: number;
+  jackpots?: number;
+  rescuesDone?: number;
 }
 
 export interface CityBarrier {
@@ -388,6 +470,17 @@ export interface CityBarrier {
   sides: number;
   remaining: number;
   duration: number;
+}
+
+export interface SquadInfo {
+  id: string;
+  name: string;
+  color: string;
+  leaderId: string;
+  leaderName: string;
+  memberIds: string[];
+  targetEnemyName: string | null;
+  isFightingBoss: boolean;
 }
 
 export type GovernmentType = 'democracy' | 'authoritarian';
@@ -413,13 +506,30 @@ export type BulkCommandKind =
   | 'pay_bonus'
   | 'salute_royal';
 
-export type EnemyKind = 'slime' | 'goblin' | 'thief' | 'rebel' | 'wolf' | 'golem' | 'wraith';
+export type EnemyKind =
+  | 'slime'
+  | 'goblin'
+  | 'thief'
+  | 'rebel'
+  | 'wolf'
+  | 'golem'
+  | 'wraith'
+  | 'ogre_boss'
+  | 'dragon_whelp'
+  | 'lich_king'
+  | 'titan_golem';
 
 export interface EnemyEntity {
   id: string;
   name: string;
   kind: EnemyKind;
   isMonster?: boolean;
+  isBoss?: boolean;
+  bossTitle?: string;
+  xpReward?: number;
+  coinReward?: number;
+  damage?: number;
+  radius?: number;
   x: number;
   y: number;
   targetX: number;
@@ -467,7 +577,17 @@ export type EventKind =
   | 'dark_riot'
   | 'dark_ritual'
   | 'heroic_awakening'
-  | 'city_barrier';
+  | 'city_barrier'
+  | 'bard_troupe'
+  | 'aurora_mist'
+  | 'royal_tournament'
+  | 'fish_migration'
+  | 'ancient_ruins'
+  | 'timber_boom'
+  | 'royal_tribute'
+  | 'royal_parade'
+  | 'plaza_feast'
+  | 'royal_assembly';
 
 export interface DilemmaChoice {
   id: string;
@@ -554,6 +674,7 @@ export interface WorldSaveData {
     propHp: number;
     road: boolean;
     roadType?: RoadType;
+    floor?: FloorType;
     bridge: boolean;
     wall: boolean;
     torch: boolean;
@@ -592,6 +713,7 @@ export interface HudSnapshot {
   darknessOverlay: number;
   cityBarrier: CityBarrier | null;
   heroCount: number;
+  rareNpcCount: number;
   pendingDilemma: PendingDilemma | null;
   population: number;
   housingCap: number;
@@ -602,6 +724,19 @@ export interface HudSnapshot {
   npcProtocol: NpcProtocol;
   enemyCount: number;
   monsterCount: number;
+  bossCount: number;
+  activeBosses: Array<{
+    id: string;
+    name: string;
+    bossTitle: string;
+    hp: number;
+    maxHp: number;
+    coinReward: number;
+    color: string;
+    x: number;
+    y: number;
+  }>;
+  squads: SquadInfo[];
   merchantCount: number;
   guardCount: number;
   adventurerCount: number;
@@ -612,6 +747,7 @@ export interface HudSnapshot {
   nextEventIn: number;
   selectedNpc: NpcEntity | null;
   npcDeathCount: number;
+  downedCount: number;
   indoorNpcCount: number;
   npcTaxRate: number;
   totalTaxCollected: number;
@@ -635,6 +771,19 @@ export interface HudSnapshot {
     hp?: number;
     maxHp?: number;
     insideBuilding?: boolean;
+    rareRole?: RareRoleInfo | null;
+    bagCount?: number;
+    bagCap?: number;
+    orderedByKing?: boolean;
+    itemCount?: number;
+    squadId?: string | null;
+    squadName?: string | null;
+    squadRole?: 'leader' | 'member' | 'solo';
+    combatMode?: 'auto' | 'solo' | 'squad';
+    isDowned?: boolean;
+    carriedByNpcId?: string | null;
+    carryingNpcId?: string | null;
+    isRetreating?: boolean;
   }>;
   courtNpcList: Array<{
     id: string;
@@ -652,6 +801,7 @@ export interface HudSnapshot {
   buildingCount: number;
   wildShackCount: number;
   hasPalace: boolean;
+  plazaCenter: { x: number; y: number };
   toast: string | null;
 }
 
