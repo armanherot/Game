@@ -258,7 +258,13 @@ export type NpcIntent =
   | 'visit_market'
   | 'leave_map'
   | 'group_gather'
-  | 'work_station';
+  | 'work_station'
+  | 'salute_line'
+  | 'event_coord'
+  | 'cast_grand_magic'
+  | 'enter_building'
+  | 'shelter_indoor'
+  | 'flee_monster';
 
 export interface SpeechBubble {
   text: string;
@@ -310,14 +316,110 @@ export interface NpcEntity {
   magicTimer?: number;
   magicColor?: string;
   magicLabel?: string;
+  magicPattern?: MagicPattern;
+  stats?: NpcStats;
+  title?: string;
+  titleTier?: NpcTitleTier;
+  titleColor?: string;
+  talkTimer?: number;
+  buffTimer?: number;
+  saluteTimer?: number;
+  hp?: number;
+  maxHp?: number;
+  insideBuildingId?: string | null;
+  insideTimer?: number;
+  attackedCooldown?: number;
 }
 
-export type EnemyKind = 'slime' | 'goblin' | 'thief' | 'rebel';
+export type MagicPatternStyle = 'star' | 'polygon' | 'spiral' | 'petals' | 'runic' | 'orbit_shards';
+export type SpellProjectileStyle = 'orb' | 'bolt' | 'crescent' | 'ring_wave' | 'shard';
+
+export interface MagicPattern {
+  seed: number;
+  style: MagicPatternStyle;
+  sides: number;
+  rings: number;
+  spokeCount: number;
+  spinDir: 1 | -1;
+  pulseSpeed: number;
+  primaryColor: string;
+  secondaryColor: string;
+  projectileStyle: SpellProjectileStyle;
+  label: string;
+}
+
+export interface SpellBolt {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  secondaryColor: string;
+  style: SpellProjectileStyle;
+  life: number;
+  maxLife: number;
+  size: number;
+  angle: number;
+}
+
+export type NpcTitleTier = 'none' | 'notable' | 'hero' | 'legend';
+
+export interface NpcStats {
+  monstersSlain: number;
+  enemiesRepelled: number;
+  tradesDone: number;
+  resourcesGathered: number;
+  buildingsBuilt: number;
+  spellsCast: number;
+  socialChats: number;
+  prayersDone: number;
+}
+
+export interface CityBarrier {
+  casterId: string;
+  casterName: string;
+  centerX: number;
+  centerY: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  secondaryColor: string;
+  patternStyle: MagicPatternStyle;
+  sides: number;
+  remaining: number;
+  duration: number;
+}
+
+export type GovernmentType = 'democracy' | 'authoritarian';
+export type TaxLevel = 'low' | 'normal' | 'high';
+
+export type BulkTargetScope =
+  | 'all'
+  | 'workers'
+  | 'guards'
+  | 'adventurers'
+  | 'poor'
+  | 'normal'
+  | 'rich'
+  | 'custom';
+
+export type BulkCommandKind =
+  | 'gather_hall'
+  | 'free'
+  | 'idle'
+  | 'patrol'
+  | 'hunt_monsters'
+  | 'assign_job'
+  | 'pay_bonus'
+  | 'salute_royal';
+
+export type EnemyKind = 'slime' | 'goblin' | 'thief' | 'rebel' | 'wolf' | 'golem' | 'wraith';
 
 export interface EnemyEntity {
   id: string;
   name: string;
   kind: EnemyKind;
+  isMonster?: boolean;
   x: number;
   y: number;
   targetX: number;
@@ -358,7 +460,31 @@ export type EventKind =
   | 'merchant_visit'
   | 'pest_raid'
   | 'sacred_blessing'
-  | 'coup_attempt';
+  | 'coup_attempt'
+  | 'dark_eclipse'
+  | 'dark_execution'
+  | 'dark_plague'
+  | 'dark_riot'
+  | 'dark_ritual'
+  | 'heroic_awakening'
+  | 'city_barrier';
+
+export interface DilemmaChoice {
+  id: string;
+  label: string;
+  hint: string;
+  tone: 'gold' | 'dark' | 'wood';
+}
+
+export interface PendingDilemma {
+  id: string;
+  eventKind: EventKind;
+  title: string;
+  description: string;
+  targetNpcId?: string;
+  targetNpcName?: string;
+  choices: DilemmaChoice[];
+}
 
 export interface WorldEvent {
   id: string;
@@ -371,15 +497,16 @@ export interface WorldEvent {
   affectedResource?: ResourceKey;
   demandDelta?: number;
   priceMultiplier?: number;
-  weather?: 'clear' | 'rain' | 'golden' | 'dust' | 'meteor';
+  weather?: 'clear' | 'rain' | 'golden' | 'dust' | 'meteor' | 'eclipse' | 'blood_moon' | 'fog';
   accentColor: string;
+  isDark?: boolean;
 }
 
 export interface ChronicleEntry {
   id: string;
   day: number;
   timeText: string;
-  kind: 'event' | 'trade' | 'social' | 'build' | 'npc' | 'craft' | 'guard' | 'demolish' | 'royal' | 'sacred';
+  kind: 'event' | 'trade' | 'social' | 'build' | 'npc' | 'craft' | 'guard' | 'demolish' | 'royal' | 'sacred' | 'dark' | 'hero' | 'death';
   text: string;
 }
 
@@ -417,6 +544,9 @@ export interface WorldSaveData {
   happiness: number;
   loyalty?: number;
   piety?: number;
+  government?: GovernmentType;
+  taxLevel?: TaxLevel;
+  curfewActive?: boolean;
   npcProtocol?: NpcProtocol;
   modifiedTiles: Array<{
     key: string;
@@ -441,7 +571,7 @@ export interface WorldSaveData {
   zoom: number;
 }
 
-export type ActiveDrawer = 'none' | 'market' | 'events' | 'tools' | 'npc' | 'chronicle' | 'npcs';
+export type ActiveDrawer = 'none' | 'market' | 'events' | 'tools' | 'npc' | 'chronicle' | 'npcs' | 'government';
 
 export interface HudSnapshot {
   mode: GameMode;
@@ -456,6 +586,13 @@ export interface HudSnapshot {
   happiness: number;
   loyalty: number;
   piety: number;
+  government: GovernmentType;
+  taxLevel: TaxLevel;
+  curfewActive: boolean;
+  darknessOverlay: number;
+  cityBarrier: CityBarrier | null;
+  heroCount: number;
+  pendingDilemma: PendingDilemma | null;
   population: number;
   housingCap: number;
   activeToolMode: ToolKind;
@@ -464,14 +601,20 @@ export interface HudSnapshot {
   buildRotation: 0 | 1 | 2 | 3;
   npcProtocol: NpcProtocol;
   enemyCount: number;
+  monsterCount: number;
   merchantCount: number;
   guardCount: number;
+  adventurerCount: number;
   blueprints: Record<BuildingKind, BuildingBlueprint>;
   tools: ProceduralTool[];
   market: Record<ResourceKey, MarketItem>;
   activeEvent: WorldEvent | null;
   nextEventIn: number;
   selectedNpc: NpcEntity | null;
+  npcDeathCount: number;
+  indoorNpcCount: number;
+  npcTaxRate: number;
+  totalTaxCollected: number;
   npcList: Array<{
     id: string;
     name: string;
@@ -484,6 +627,14 @@ export interface HudSnapshot {
     isVisitor?: boolean;
     assignedJob?: NpcJob;
     wealthTier: 'poor' | 'normal' | 'rich';
+    title?: string;
+    titleTier?: NpcTitleTier;
+    titleColor?: string;
+    hasBuff?: boolean;
+    magicPatternLabel?: string;
+    hp?: number;
+    maxHp?: number;
+    insideBuilding?: boolean;
   }>;
   courtNpcList: Array<{
     id: string;

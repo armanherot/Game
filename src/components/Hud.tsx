@@ -1,16 +1,24 @@
 import { useEffect, useState } from 'react';
 import {
+  Award,
   Axe,
   BookOpen,
+  Check,
   Compass,
   Crosshair,
   Crown,
   DoorOpen,
+  Eye,
+  EyeOff,
   FastForward,
+  Flag,
   Flame,
+  Gavel,
   Hammer,
   Maximize2,
+  Megaphone,
   Minimize2,
+  Moon,
   MousePointer2,
   Pause,
   Pickaxe,
@@ -19,10 +27,13 @@ import {
   RotateCcw,
   RotateCw,
   Save,
+  Scale,
   ScrollText,
   Shield,
+  Skull,
   Sparkles,
   Store,
+  Swords,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -37,6 +48,8 @@ import { KingdomEngine } from '../game/simulation';
 import {
   ActiveDrawer,
   BuildingKind,
+  BulkTargetScope,
+  GovernmentType,
   HudSnapshot,
   MarketItem,
   NpcJob,
@@ -44,6 +57,7 @@ import {
   NpcProtocol,
   RESOURCE_COLORS,
   ResourceKey,
+  TaxLevel,
 } from '../game/types';
 import { ResourceIcon } from './Icons';
 
@@ -52,6 +66,8 @@ interface HudProps {
   engine: KingdomEngine;
   drawer: ActiveDrawer;
   setDrawer: (d: ActiveDrawer) => void;
+  uiHidden?: boolean;
+  onToggleUiHidden?: () => void;
   onNewWorld: (seed: string) => void;
 }
 
@@ -91,11 +107,18 @@ const WEALTH_LABELS: Record<'poor' | 'normal' | 'rich', string> = {
   rich: 'Kaya',
 };
 
-export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
+export function Hud({ snap, engine, drawer, setDrawer, uiHidden = false, onToggleUiHidden, onNewWorld }: HudProps) {
   const [buildOpen, setBuildOpen] = useState(false);
   const [buildCat, setBuildCat] = useState<BuildCategory>('kerajaan');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [newSeedText, setNewSeedText] = useState(snap.seed);
+  const [cmdScope, setCmdScope] = useState<BulkTargetScope>('all');
+  const [cmdJob, setCmdJob] = useState<NpcJob>('lumberjack');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const toggleCustomNpc = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   useEffect(() => {
     setNewSeedText(snap.seed);
@@ -187,6 +210,24 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
     );
   }
 
+  if (uiHidden && snap.mode === 'PLAYING') {
+    return (
+      <div className="absolute inset-0 z-20 pointer-events-none safe-hud">
+        <div className="flex justify-end">
+          <button
+            onClick={() => onToggleUiHidden?.()}
+            className="pointer-events-auto parchment-panel opacity-85 hover:opacity-100 px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-md transition-opacity"
+            title="Tampilkan UI (H)"
+            aria-label="Tampilkan UI"
+          >
+            <Eye size={15} />
+            <span>UI</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between safe-hud">
       {/* Top Perimeter Bar */}
@@ -246,6 +287,18 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
               </div>
             </button>
           )}
+
+          {snap.cityBarrier && (
+            <button
+              onClick={() => toggleDrawer('events')}
+              className="rounded-lg px-3 py-1.5 flex items-center gap-2 text-left max-w-sm cursor-pointer border border-[#56c8d8] bg-[#163442]/92 text-[#e6fcff] hover:bg-[#1e4659] transition-colors shadow-sm"
+            >
+              <Shield size={14} className="shrink-0 text-[#72e8f7]" />
+              <div className="min-w-0 text-xs font-semibold truncate">
+                Perisai Kota · {snap.cityBarrier.casterName} · <span className="font-mono-num text-[#a6f4ff]">{Math.ceil(snap.cityBarrier.remaining)}d</span>
+              </div>
+            </button>
+          )}
         </div>
 
         {/* Right Utility & Drawer Buttons */}
@@ -284,6 +337,20 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
           >
             <Users size={14} />
             <span className="hidden sm:inline">Warga</span>
+          </button>
+
+          <button
+            onClick={() => toggleDrawer('government')}
+            className={`relative px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              drawer === 'government' ? 'gold-button' : 'parchment-panel hover:bg-[#fcf6e8]'
+            }`}
+            title="Pemerintahan, Event Dark & Titah Massal NPC"
+          >
+            <Gavel size={14} className={snap.government === 'authoritarian' ? 'text-[#8c2323]' : 'text-[#2b5c49]'} />
+            <span className="hidden sm:inline">Titah</span>
+            {snap.pendingDilemma && (
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#b82828] border border-[#fff4e0]" />
+            )}
           </button>
 
           <button
@@ -355,6 +422,17 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </button>
 
+          {onToggleUiHidden && (
+            <button
+              onClick={onToggleUiHidden}
+              className="parchment-panel p-2 rounded-lg hover:bg-[#fcf6e8] cursor-pointer shrink-0"
+              title="Sembunyikan UI (H)"
+              aria-label="Sembunyikan UI"
+            >
+              <EyeOff size={15} />
+            </button>
+          )}
+
           <button
             onClick={() => engine.togglePause()}
             className="parchment-panel p-2 rounded-lg hover:bg-[#fcf6e8] cursor-pointer shrink-0"
@@ -374,6 +452,37 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
         </div>
       )}
 
+      {/* Interactive Dark / Coup Dilemma Modal */}
+      {snap.pendingDilemma && (
+        <div className="fixed left-1/2 -translate-x-1/2 top-[76px] sm:top-[84px] z-30 w-[340px] sm:w-[400px] max-w-[calc(100vw-24px)] pointer-events-auto animate-modal-in">
+          <div className="rounded-xl border-2 border-[#7a2828] bg-[#21171c] text-[#f5e8d6] p-4 flex flex-col gap-2.5 shadow-2xl">
+            <div className="flex items-center gap-2 text-[#ff9b8f]">
+              <Skull size={16} className="shrink-0" />
+              <h3 className="font-display text-base font-bold leading-tight">{snap.pendingDilemma.title}</h3>
+            </div>
+            <p className="text-xs text-[#e0d2c0] leading-relaxed">{snap.pendingDilemma.description}</p>
+            <div className="flex flex-col gap-1.5 pt-1">
+              {snap.pendingDilemma.choices.map((ch) => (
+                <button
+                  key={ch.id}
+                  onClick={() => engine.resolveDilemma(ch.id)}
+                  className={`w-full text-left px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    ch.tone === 'dark'
+                      ? 'bg-[#6b1e24] hover:bg-[#82262d] text-[#fff0ee] border border-[#a13c42]'
+                      : ch.tone === 'gold'
+                        ? 'gold-button'
+                        : 'bg-[#3d3027] hover:bg-[#4e3e33] text-[#f5e8d6] border border-[#6e5948]'
+                  }`}
+                >
+                  <span>{ch.label}</span>
+                  <span className="text-[10px] opacity-85 font-normal text-right">{ch.hint}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Right-Side Contextual Drawer */}
       {drawer !== 'none' && (
         <div className="fixed safe-drawer-right w-[300px] sm:w-[324px] max-w-[calc(100vw-24px)] z-20 pointer-events-auto flex flex-col">
@@ -383,6 +492,7 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                 {drawer === 'market' && 'Pasar Dinamis'}
                 {drawer === 'tools' && 'Bengkel Alat'}
                 {drawer === 'npcs' && 'Warga & Protokol'}
+                {drawer === 'government' && 'Pemerintahan & Titah'}
                 {drawer === 'npc' && (snap.selectedNpc?.name ?? 'Detail Warga')}
                 {drawer === 'events' && 'Event & Kronik'}
                 {drawer === 'chronicle' && 'Kronik'}
@@ -400,9 +510,15 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
               {/* MARKET DRAWER */}
               {drawer === 'market' && (
                 <>
-                  <p className="text-xs text-[#634f38] leading-relaxed">
-                    Harga bergerak langsung mengikuti pasokan, permintaan warga, saudagar tamu, dan event aktif.
-                  </p>
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2 flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#2c2118]">
+                      <span>Pajak Niaga NPC: <span className="font-mono-num text-[#8c5a18]">{snap.npcTaxRate}%</span></span>
+                      <span className="font-mono-num text-[#5e4a33]">Kas Pajak: {snap.totalTaxCollected}c</span>
+                    </div>
+                    <p className="text-[11px] text-[#634f38] leading-snug">
+                      Hasil panen/tambang NPC masuk ke pasar (bukan stok gratis) agar kita dapat pajak & membeli sesuai fluktuasi harga, sedangkan bangunan kerajaan tetap 100% milik kita.
+                    </p>
+                  </div>
                   {(['wood', 'stone', 'food', 'gold'] as ResourceKey[]).map((key) => {
                     const item: MarketItem = snap.market[key];
                     const delta = item.price - item.prevPrice;
@@ -556,7 +672,7 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                   </button>
 
                   <div className="text-[11px] text-[#6e593e] text-center font-mono-num">
-                    Hunian {snap.population}/{snap.housingCap} · {snap.wildShackCount} rumah NPC · {snap.enemyCount} pengganggu
+                    Hunian {snap.population}/{snap.housingCap} · {snap.indoorNpcCount} di gedung · {snap.heroCount} pahlawan{snap.npcDeathCount > 0 ? ` · ${snap.npcDeathCount} gugur` : ''}
                   </div>
 
                   <div className="flex flex-col gap-1.5">
@@ -572,12 +688,35 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                             style={{ backgroundColor: n.tunicColor }}
                           />
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#2c2118] truncate">
-                              {n.name} {n.isVisitor ? '(Tamu)' : ''}
+                            <div className="text-xs font-bold text-[#2c2118] flex items-center gap-1 flex-wrap">
+                              <span className="truncate">{n.name} {n.isVisitor ? '(Tamu)' : ''}</span>
+                              {n.title && (
+                                <span
+                                  className="text-[9px] font-bold px-1.5 py-0.5 rounded-sm text-white shrink-0 leading-none"
+                                  style={{ backgroundColor: n.titleColor || '#8c5a18' }}
+                                >
+                                  {n.title}
+                                </span>
+                              )}
+                              {n.hasBuff && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded-sm bg-[#1f7d8c] text-[#e6fcff] shrink-0 leading-none">
+                                  Buff
+                                </span>
+                              )}
+                              {n.insideBuilding && (
+                                <span className="text-[9px] font-bold px-1 py-0.5 rounded-sm bg-[#5e4a33] text-[#fff8e6] shrink-0 leading-none">
+                                  Gedung
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#6b563c] truncate">
-                              {n.role} · {WEALTH_LABELS[n.wealthTier]}{n.assignedJob && n.assignedJob !== 'auto' ? ` · ${NPC_JOB_LABELS[n.assignedJob]}` : ''} · {n.intentLabel}
+                              {n.role} · HP {Math.max(0, Math.round(n.hp ?? 10))}/{n.maxHp ?? 10} · {WEALTH_LABELS[n.wealthTier]}{n.assignedJob && n.assignedJob !== 'auto' ? ` · ${NPC_JOB_LABELS[n.assignedJob]}` : ''} · {n.intentLabel}
                             </div>
+                            {n.magicPatternLabel && (
+                              <div className="text-[10px] text-[#7a6042] truncate">
+                                Pola sihir: {n.magicPatternLabel}
+                              </div>
+                            )}
                           </div>
                         </div>
                         <span className="text-[11px] font-mono-num text-[#6e563a] shrink-0">
@@ -588,6 +727,281 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                   </div>
                 </>
               )}
+
+              {/* GOVERNMENT, DARK POLICIES & MASS NPC COMMAND DRAWER */}
+              {drawer === 'government' && (() => {
+                const residentNpcs = snap.npcList.filter((n) => !n.isVisitor);
+                const scopeOptions: Array<{ id: BulkTargetScope; label: string }> = [
+                  { id: 'all', label: 'Semua' },
+                  { id: 'workers', label: 'Pekerja' },
+                  { id: 'guards', label: 'Penjaga' },
+                  { id: 'adventurers', label: 'Petualang' },
+                  { id: 'poor', label: 'Miskin' },
+                  { id: 'normal', label: 'Normal' },
+                  { id: 'rich', label: 'Kaya' },
+                  { id: 'custom', label: `Pilih (${selectedIds.length})` },
+                ];
+                return (
+                <>
+                  {/* Regime Switcher */}
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2.5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-[#2c2118] flex items-center gap-1.5">
+                        <Scale size={13} />
+                        <span>Sistem Pemerintahan</span>
+                      </span>
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        snap.government === 'authoritarian' ? 'bg-[#6b1e24] text-[#ffe5e5]' : 'bg-[#2c5c49] text-[#e6fff2]'
+                      }`}>
+                        {snap.government === 'authoritarian' ? 'Otoriter' : 'Demokrasi'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#e6dac0] rounded-lg">
+                      {([
+                        { id: 'democracy', label: 'Demokrasi' },
+                        { id: 'authoritarian', label: 'Otoriter' },
+                      ] as Array<{ id: GovernmentType; label: string }>).map((g) => (
+                        <button
+                          key={g.id}
+                          onClick={() => engine.setGovernment(g.id)}
+                          className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            snap.government === g.id
+                              ? g.id === 'authoritarian' ? 'bg-[#5c1e22] text-[#fff4f0]' : 'bg-[#2b5c49] text-[#f0fff7]'
+                              : 'text-[#59442d] hover:bg-[#efe4ca]'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-[10px] text-[#634f38] leading-snug">
+                      {snap.government === 'authoritarian'
+                        ? 'Pajak & koin +35%, jam malam aktif, kontrol mutlak — warga rawan gelisah & kudeta.'
+                        : 'Warga lebih bahagia & loyal, kudeta lebih jarang, pajak lebih ringan (-15%).'}
+                    </div>
+                  </div>
+
+                  {/* Tax Level */}
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2.5 flex flex-col gap-1.5">
+                    <div className="text-xs font-bold text-[#2c2118]">Tingkat Pajak</div>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#e6dac0] rounded-lg">
+                      {([
+                        { id: 'low', label: 'Rendah' },
+                        { id: 'normal', label: 'Normal' },
+                        { id: 'high', label: 'Tinggi' },
+                      ] as Array<{ id: TaxLevel; label: string }>).map((tx) => (
+                        <button
+                          key={tx.id}
+                          onClick={() => engine.setTaxLevel(tx.id)}
+                          className={`py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            snap.taxLevel === tx.id ? 'bg-[#3a2a1e] text-[#fff8e6]' : 'text-[#59442d] hover:bg-[#efe4ca]'
+                          }`}
+                        >
+                          {tx.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Policies & Dark Events */}
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2.5 flex flex-col gap-1.5">
+                    <div className="text-xs font-bold text-[#2c2118] flex items-center gap-1.5">
+                      <Moon size={13} />
+                      <span>Kebijakan & Event Dark</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => engine.toggleCurfew()}
+                        className={`py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer border ${
+                          snap.curfewActive
+                            ? 'bg-[#332236] text-[#f6e6ff] border-[#6d4575]'
+                            : 'bg-[#fff9ec] text-[#4a3928] border-[#ccb896] hover:bg-[#f2e6cc]'
+                        }`}
+                      >
+                        {snap.curfewActive ? 'Cabut Jam Malam' : 'Jam Malam'}
+                      </button>
+                      <button
+                        onClick={() => engine.royalDarkAction('referendum')}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer bg-[#e6f3ec] text-[#214f3c] border border-[#96c4ae] hover:bg-[#d6ebdf]"
+                      >
+                        Musyawarah (20c)
+                      </button>
+                      <button
+                        onClick={() => engine.royalDarkAction('welfare')}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer bg-[#f5ebd1] text-[#5c4314] border border-[#c9a646] hover:bg-[#eddfba]"
+                      >
+                        Bansos (25c)
+                      </button>
+                      <button
+                        onClick={() => engine.royalDarkAction('public_execution')}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer bg-[#591d22] text-[#ffe9e9] border border-[#8c363c] hover:bg-[#70242a] flex items-center justify-center gap-1"
+                      >
+                        <Skull size={12} />
+                        <span>Sidang Vonis</span>
+                      </button>
+                      <button
+                        onClick={() => engine.royalDarkAction('summon_eclipse')}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer bg-[#1e1a2b] text-[#e6dcff] border border-[#564882] hover:bg-[#2c2640] flex items-center justify-center gap-1"
+                      >
+                        <Moon size={12} />
+                        <span>Gelap Gulita</span>
+                      </button>
+                      <button
+                        onClick={() => engine.triggerDarkEvent()}
+                        className="py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer bg-[#331a24] text-[#ffdce5] border border-[#73384d] hover:bg-[#472432] flex items-center justify-center gap-1"
+                      >
+                        <Flame size={12} />
+                        <span>Event Dark</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Heroic Actions & Grand City Magic */}
+                  <div className="bg-[#faf3e4] border border-[#c9a646] rounded-lg p-2.5 flex flex-col gap-1.5">
+                    <div className="text-xs font-bold text-[#5c4314] flex items-center gap-1.5">
+                      <Award size={13} className="text-[#b8861e]" />
+                      <span>Aksi Heroik & Sihir Agung</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => engine.triggerRoyalSalute()}
+                        className="py-1.5 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer bg-[#fff7e2] text-[#4a3512] border border-[#c9a646] hover:bg-[#f5e7be] flex items-center justify-center gap-1"
+                        title="Bariskan warga membentuk dua barisan hormat untuk Raja"
+                      >
+                        <Flag size={11} />
+                        <span>Baris Hormat</span>
+                      </button>
+                      <button
+                        onClick={() => engine.castGrandCityBarrier()}
+                        className="py-1.5 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer bg-[#1b4b59] text-[#e6fcff] border border-[#4ab8c9] hover:bg-[#236070] flex items-center justify-center gap-1"
+                        title="Aktifkan lingkaran sihir raksasa pelindung seluruh kota"
+                      >
+                        <Shield size={11} />
+                        <span>Perisai Kota</span>
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('heroic_awakening')}
+                        className="py-1.5 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer gold-button flex items-center justify-center gap-1"
+                        title="Picu kebangkitan pahlawan di antara warga"
+                      >
+                        <Sparkles size={11} />
+                        <span>Pahlawan</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Mass NPC Command Center */}
+                  <div className="bg-[#faf3e4] border border-[#d4c3a3] rounded-lg p-2.5 flex flex-col gap-2">
+                    <div className="text-xs font-bold text-[#2c2118] flex items-center gap-1.5">
+                      <Megaphone size={13} />
+                      <span>Titah Massal Warga</span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {scopeOptions.map((s) => (
+                        <button
+                          key={s.id}
+                          onClick={() => setCmdScope(s.id)}
+                          className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer border transition-colors ${
+                            cmdScope === s.id
+                              ? 'bg-[#3a2a1e] text-[#fff8e6] border-[#3a2a1e]'
+                              : 'bg-[#fff9ec] text-[#59442d] border-[#d4c3a3] hover:bg-[#efe4ca]'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {cmdScope === 'custom' && (
+                      <div className="max-h-32 overflow-y-auto scroll-parchment border border-[#d4c3a3] rounded-md bg-[#fffaf0] p-1 flex flex-col gap-0.5">
+                        {residentNpcs.map((n) => {
+                          const checked = selectedIds.includes(n.id);
+                          return (
+                            <button
+                              key={n.id}
+                              onClick={() => toggleCustomNpc(n.id)}
+                              className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] cursor-pointer text-left ${
+                                checked ? 'bg-[#e6d6b5] text-[#2c2118] font-semibold' : 'hover:bg-[#f2e8d2] text-[#4d3d2b]'
+                              }`}
+                            >
+                              <span className="truncate">{n.name} · {n.role}</span>
+                              {checked && <Check size={12} className="text-[#2b5c49] shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'gather_hall', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold bg-[#fff8e6] border border-[#ccb896] text-[#3a2a1e] hover:bg-[#efe1be] cursor-pointer"
+                      >
+                        Kumpul
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'free', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold bg-[#fff8e6] border border-[#ccb896] text-[#3a2a1e] hover:bg-[#efe1be] cursor-pointer"
+                      >
+                        Bebas
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'idle', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold bg-[#fff8e6] border border-[#ccb896] text-[#3a2a1e] hover:bg-[#efe1be] cursor-pointer"
+                      >
+                        Diam
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'patrol', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold bg-[#e6edf5] border border-[#9db4cc] text-[#213a54] hover:bg-[#d5e3f2] cursor-pointer flex items-center justify-center gap-0.5"
+                      >
+                        <Shield size={10} />
+                        <span>Patroli</span>
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'hunt_monsters', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold bg-[#f5e1db] border border-[#c98f80] text-[#5e2418] hover:bg-[#ecd0c8] cursor-pointer flex items-center justify-center gap-0.5"
+                      >
+                        <Swords size={10} />
+                        <span>Buru</span>
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'pay_bonus', selectedIds)}
+                        className="py-1.5 rounded text-[10px] font-semibold gold-button cursor-pointer"
+                      >
+                        Bonus 15c
+                      </button>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'salute_royal', selectedIds)}
+                        className="col-span-3 py-1.5 rounded text-[10px] font-semibold bg-[#f5ebd1] border border-[#c9a646] text-[#5c4314] hover:bg-[#eddfba] cursor-pointer flex items-center justify-center gap-1"
+                      >
+                        <Flag size={11} />
+                        <span>Baris Raja (Hormat Berjajar)</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <select
+                        value={cmdJob}
+                        onChange={(e) => setCmdJob(e.target.value as NpcJob)}
+                        className="flex-1 min-w-0 bg-[#fffaf0] border border-[#ccb896] rounded px-2 py-1.5 text-[11px] font-semibold text-[#2c2118]"
+                      >
+                        {(Object.keys(NPC_JOB_LABELS) as NpcJob[]).map((jk) => (
+                          <option key={jk} value={jk}>{NPC_JOB_LABELS[jk]}</option>
+                        ))}
+                      </select>
+                      <button
+                        onClick={() => engine.issueBulkCommand(cmdScope, 'assign_job', selectedIds, cmdJob)}
+                        className="wood-button px-2.5 py-1.5 rounded text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        Tugaskan
+                      </button>
+                    </div>
+                  </div>
+                </>
+                );
+              })()}
 
               {/* NPC DETAIL / MEMORY DRAWER */}
               {drawer === 'npc' && snap.selectedNpc && (() => {
@@ -610,7 +1024,33 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 text-center border border-[#d4c3a3] bg-[#faf3e4] rounded-lg p-2">
+                  {(snap.selectedNpc.title || (snap.selectedNpc.buffTimer ?? 0) > 0) && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {snap.selectedNpc.title && (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold text-white"
+                          style={{ backgroundColor: snap.selectedNpc.titleColor || '#8c5a18' }}
+                        >
+                          <Award size={11} />
+                          <span>{snap.selectedNpc.title}</span>
+                        </span>
+                      )}
+                      {(snap.selectedNpc.buffTimer ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#1f7d8c] text-[#e6fcff]">
+                          <Shield size={11} />
+                          <span>Buff Perisai ({Math.ceil(snap.selectedNpc.buffTimer ?? 0)}d)</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-4 gap-1.5 text-center border border-[#d4c3a3] bg-[#faf3e4] rounded-lg p-2">
+                    <div>
+                      <div className="text-[10px] text-[#755f43]">HP</div>
+                      <div className="text-xs font-mono-num font-bold text-[#2c2118]">
+                        {Math.max(0, Math.round(snap.selectedNpc.hp ?? 10))}/{snap.selectedNpc.maxHp ?? 10}
+                      </div>
+                    </div>
                     <div>
                       <div className="text-[10px] text-[#755f43]">Energi</div>
                       <div className="text-xs font-mono-num font-bold">{Math.round(snap.selectedNpc.energy)}%</div>
@@ -624,6 +1064,47 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                       <div className="text-xs font-mono-num font-bold">{Math.floor(snap.selectedNpc.coins)}</div>
                     </div>
                   </div>
+
+                  {(snap.selectedNpc.magicPattern || snap.selectedNpc.stats) && (
+                    <div className="border border-[#d4c3a3] bg-[#faf3e4] rounded-lg p-2 flex flex-col gap-1.5">
+                      {snap.selectedNpc.magicPattern && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#6e583d]">Pola Sihir Unik</span>
+                          <span className="font-semibold text-[#2c2118] flex items-center gap-1">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full inline-block border border-black/20"
+                              style={{ backgroundColor: snap.selectedNpc.magicPattern.primaryColor }}
+                            />
+                            {snap.selectedNpc.magicPattern.label}
+                          </span>
+                        </div>
+                      )}
+                      {snap.selectedNpc.stats && (
+                        <div className="grid grid-cols-5 gap-1 text-center pt-1 border-t border-[#e3d4b8] text-[10px] font-mono-num">
+                          <div title="Monster dikalahkan">
+                            <div className="text-[#755f43]">Buru</div>
+                            <div className="font-bold text-[#2c2118]">{snap.selectedNpc.stats.monstersSlain}</div>
+                          </div>
+                          <div title="Transaksi dagang">
+                            <div className="text-[#755f43]">Dagang</div>
+                            <div className="font-bold text-[#2c2118]">{snap.selectedNpc.stats.tradesDone}</div>
+                          </div>
+                          <div title="Bangunan dibangun">
+                            <div className="text-[#755f43]">Bangun</div>
+                            <div className="font-bold text-[#2c2118]">{snap.selectedNpc.stats.buildingsBuilt}</div>
+                          </div>
+                          <div title="Sihir dirapal">
+                            <div className="text-[#755f43]">Sihir</div>
+                            <div className="font-bold text-[#2c2118]">{snap.selectedNpc.stats.spellsCast}</div>
+                          </div>
+                          <div title="Obrolan sosial">
+                            <div className="text-[#755f43]">Ngobrol</div>
+                            <div className="font-bold text-[#2c2118]">{snap.selectedNpc.stats.socialChats}</div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Individual NPC protocol & job assignment */}
                   {!snap.selectedNpc.isVisitor && !isCourtNpc && (
@@ -766,13 +1247,36 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                         Event berkala berikutnya dalam <span className="font-mono-num font-bold">{snap.nextEventIn} detik</span>.
                       </div>
                     )}
-                    <button
-                      onClick={() => engine.triggerRandomEvent()}
-                      className="wood-button mt-1 py-1.5 px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Sparkles size={13} />
-                      <span>Picu Event Acak</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5 mt-1">
+                      <button
+                        onClick={() => engine.triggerRandomEvent()}
+                        className="wood-button py-1.5 px-2.5 rounded-md text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Sparkles size={13} />
+                        <span>Event Acak</span>
+                      </button>
+                      <button
+                        onClick={() => engine.triggerDarkEvent()}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#331a24] text-[#ffdce5] border border-[#73384d] hover:bg-[#472432] flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Skull size={13} />
+                        <span>Event Dark</span>
+                      </button>
+                      <button
+                        onClick={() => engine.castGrandCityBarrier()}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold bg-[#1b4b59] text-[#e6fcff] border border-[#4ab8c9] hover:bg-[#236070] flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Shield size={13} />
+                        <span>Perisai Kota</span>
+                      </button>
+                      <button
+                        onClick={() => engine.triggerRandomEvent('heroic_awakening')}
+                        className="py-1.5 px-2.5 rounded-md text-xs font-semibold gold-button flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Award size={13} />
+                        <span>Pahlawan</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -782,7 +1286,18 @@ export function Hud({ snap, engine, drawer, setDrawer, onNewWorld }: HudProps) {
                     </div>
                     <div className="flex flex-col gap-1.5">
                       {snap.chronicle.map((c) => (
-                        <div key={c.id} className="text-[11px] text-[#453524] leading-snug border-b border-[#e5d7bb] pb-1">
+                        <div
+                          key={c.id}
+                          className={`text-[11px] leading-snug border-b border-[#e5d7bb] pb-1 ${
+                            c.kind === 'death'
+                              ? 'text-[#991b1b] font-bold'
+                              : c.kind === 'dark'
+                                ? 'text-[#7a2026] font-medium'
+                                : c.kind === 'hero'
+                                  ? 'text-[#8a5e0d] font-semibold'
+                                  : 'text-[#453524]'
+                          }`}
+                        >
                           <span className="font-mono-num text-[#7d6548] mr-1">H{c.day} {c.timeText}</span>
                           {c.text}
                         </div>

@@ -1,5 +1,5 @@
 import { KingdomEngine } from './simulation';
-import { Biome, BuildingInstance, EnemyEntity, NpcEntity, TILE_PX, TileData } from './types';
+import { Biome, BuildingInstance, CityBarrier, EnemyEntity, MagicPattern, NpcEntity, SpellBolt, TILE_PX, TileData } from './types';
 
 const BIOME_COLORS: Record<Biome, [string, string]> = {
   deep_water: ['#26536b', '#20485e'],
@@ -55,10 +55,34 @@ function getVignette(ctx: CanvasRenderingContext2D, width: number, height: numbe
   return cachedVig;
 }
 
+let darkMaskCanvas: HTMLCanvasElement | null = null;
+let darkMaskCtx: CanvasRenderingContext2D | null = null;
+
+function getDarkMask(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  const mw = Math.max(1, Math.floor(w * 0.5));
+  const mh = Math.max(1, Math.floor(h * 0.5));
+  if (!darkMaskCanvas) {
+    darkMaskCanvas = document.createElement('canvas');
+    darkMaskCtx = darkMaskCanvas.getContext('2d');
+  }
+  if (!darkMaskCtx) return null;
+  if (darkMaskCanvas.width !== mw || darkMaskCanvas.height !== mh) {
+    darkMaskCanvas.width = mw;
+    darkMaskCanvas.height = mh;
+  }
+  return { canvas: darkMaskCanvas, ctx: darkMaskCtx };
+}
+
 export function clearRendererCache() {
   cachedVig = null;
   cachedVigW = 0;
   cachedVigH = 0;
+  if (darkMaskCanvas) {
+    darkMaskCanvas.width = 0;
+    darkMaskCanvas.height = 0;
+    darkMaskCanvas = null;
+    darkMaskCtx = null;
+  }
 }
 
 export function renderKingdom(
@@ -273,6 +297,11 @@ export function renderKingdom(
     }
   }
 
+  // Layer 1.5: Massive Grand City Magic Barrier ground circle (under buildings & NPCs!)
+  if (engine.cityBarrier) {
+    drawCityBarrierGround(ctx, engine.cityBarrier, engine.camX, engine.camY, scale, t);
+  }
+
   for (const b of engine.buildings) {
     if (b.tx < minX - 2 || b.tx > maxX + 2 || b.ty < minY - 2 || b.ty > maxY + 2) continue;
     const sx = (b.tx - engine.camX) * scale;
@@ -283,7 +312,12 @@ export function renderKingdom(
     });
   }
 
+  const indoorCounts = new Map<string, number>();
   for (const npc of engine.npcs) {
+    if (npc.insideBuildingId) {
+      indoorCounts.set(npc.insideBuildingId, (indoorCounts.get(npc.insideBuildingId) ?? 0) + 1);
+      continue;
+    }
     if (npc.x < minX - 2 || npc.x > maxX + 2 || npc.y < minY - 2 || npc.y > maxY + 2) continue;
     const sx = (npc.x - engine.camX) * scale;
     const sy = (npc.y - engine.camY) * scale;
@@ -292,6 +326,38 @@ export function renderKingdom(
       sortY: npc.y + 0.08,
       draw: () => drawNpc(ctx, npc, sx, sy, scale, t, selected),
     });
+  }
+
+  // Draw crisp occupancy indicator dots on buildings that currently shelter NPCs
+  if (indoorCounts.size > 0) {
+    for (const b of engine.buildings) {
+      const cnt = indoorCounts.get(b.id);
+      if (!cnt) continue;
+      if (b.tx < minX - 2 || b.tx > maxX + 2 || b.ty < minY - 2 || b.ty > maxY + 2) continue;
+      const bx = (b.tx + 0.5 - engine.camX) * scale;
+      const by = (b.ty + 0.04 - engine.camY) * scale;
+      drawList.push({
+        sortY: b.ty + 1.2,
+        draw: () => {
+          const shown = Math.min(4, cnt);
+          const gap = Math.max(5, scale * 0.16);
+          const startX = bx - ((shown - 1) * gap) * 0.5;
+          ctx.save();
+          for (let i = 0; i < shown; i++) {
+            const dx = startX + i * gap;
+            ctx.fillStyle = 'rgba(14, 18, 28, 0.72)';
+            ctx.beginPath();
+            ctx.arc(dx, by, Math.max(3, scale * 0.085), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(dx, by, Math.max(1.8, scale * 0.05), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        },
+      });
+    }
   }
 
   for (const enemy of engine.enemies) {
@@ -327,6 +393,18 @@ export function renderKingdom(
   }
   ctx.globalAlpha = 1;
 
+  // Layer 3.2: Pooled procedural magic attack projectiles
+  if (engine.spellBolts.length > 0) {
+    for (const sb of engine.spellBolts) {
+      drawSpellBolt(ctx, sb, engine.camX, engine.camY, scale);
+    }
+  }
+
+  // Layer 3.5: Grand City Magic Barrier outer glowing dome rim (subtle so buildings stay crisp!)
+  if (engine.cityBarrier) {
+    drawCityBarrierDomeRim(ctx, engine.cityBarrier, engine.camX, engine.camY, scale, t);
+  }
+
   // Layer 4: Drifting soft cloud shadows (skipped in lowQuality mode to save GPU overdraw on mobile)
   if (!lowQuality) {
     ctx.fillStyle = 'rgba(18, 34, 24, 0.065)';
@@ -356,69 +434,93 @@ export function renderKingdom(
   }
   ctx.globalAlpha = 1;
 
-  // Layer 6: Day/night atmospheric tint + glowing lanterns
+  // Layer 6: Unified neutral white-clarity night & eclipse cutout veil
+  // Uses destination-out so lights genuinely erase darkness & reveal true colors (no yellow/white paint wash!)
   const nightAmt = getNightFactor(engine.dayTime);
-  if (nightAmt > 0.02) {
-    ctx.fillStyle = `rgba(22, 28, 56, ${nightAmt * 0.42})`;
-    ctx.fillRect(-width / 2 - 20, -height / 2 - 20, width + 40, height + 40);
+  const eclipseAmt = engine.darknessOverlay;
+  const combinedDark = Math.min(0.9, Math.max(nightAmt * 0.62, eclipseAmt * 0.9));
 
-    for (const b of engine.buildings) {
-      if (b.kind === 'wild_shack' || b.kind === 'npc_house_poor' || b.kind === 'garden') continue;
-      if (b.tx < minX - 3 || b.tx > maxX + 3 || b.ty < minY - 3 || b.ty > maxY + 3) continue;
-      const sx = (b.tx + 0.5 - engine.camX) * scale;
-      const sy = (b.ty + 0.5 - engine.camY) * scale;
-      const isBig = b.kind === 'tower' || b.kind === 'palace' || b.kind === 'temple' || b.kind === 'monument' || b.kind === 'bastion';
-      const rad = Math.max(2, (isBig ? 3.5 : 2.0) * scale);
-      if (lowQuality) {
-        // Lightweight single-pass halo circle (no gradient allocation on low-spec mobile)
-        ctx.fillStyle = b.kind === 'alchemy'
-          ? `rgba(186, 118, 255, ${0.18 * nightAmt})`
-          : b.kind === 'fountain' || b.kind === 'bathhouse'
-            ? `rgba(92, 220, 238, ${0.15 * nightAmt})`
-            : `rgba(255, 208, 108, ${0.16 * nightAmt})`;
-      } else {
-        const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, rad);
-        if (b.kind === 'alchemy') {
-          grad.addColorStop(0, `rgba(186, 118, 255, ${0.42 * nightAmt})`);
-          grad.addColorStop(1, 'rgba(130, 64, 220, 0)');
-        } else if (b.kind === 'fountain' || b.kind === 'bathhouse') {
-          grad.addColorStop(0, `rgba(92, 220, 238, ${0.32 * nightAmt})`);
-          grad.addColorStop(1, 'rgba(42, 165, 200, 0)');
-        } else {
-          grad.addColorStop(0, `rgba(255, 208, 108, ${0.36 * nightAmt})`);
-          grad.addColorStop(1, 'rgba(255, 190, 80, 0)');
-        }
-        ctx.fillStyle = grad;
-      }
-      ctx.beginPath();
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-      ctx.fill();
-    }
+  if (combinedDark > 0.02) {
+    const mask = getDarkMask(width, height);
+    if (mask) {
+      const { canvas: mCanvas, ctx: mCtx } = mask;
+      const mw = mCanvas.width;
+      const mh = mCanvas.height;
+      mCtx.globalCompositeOperation = 'source-over';
+      mCtx.clearRect(0, 0, mw, mh);
+      // Cool neutral slate-black veil for night/eclipse (no muddy yellow tint)
+      const veilAlpha = eclipseAmt > 0.1 ? combinedDark : nightAmt * 0.6;
+      mCtx.fillStyle = `rgba(6, 10, 20, ${veilAlpha.toFixed(3)})`;
+      mCtx.fillRect(0, 0, mw, mh);
 
-    // Night lantern glow iterating only active torchKeys (O(torches), never scans empty map tiles!)
-    for (const tk of engine.torchKeys) {
-      const tile = engine.tiles.get(tk);
-      if (!tile || !tile.torch) continue;
-      if (tile.x < minX - 3 || tile.x > maxX + 3 || tile.y < minY - 3 || tile.y > maxY + 3) continue;
-      const sx = (tile.x + 0.5 - engine.camX) * scale;
-      const sy = (tile.y + 0.36 - engine.camY) * scale;
-      const flick = 1 + Math.sin(t * 7 + tile.x * 2.1 + tile.y * 1.7) * 0.08;
-      const rad = Math.max(2, 2.75 * scale * flick);
-      if (lowQuality) {
-        ctx.fillStyle = `rgba(255, 200, 92, ${0.2 * nightAmt})`;
-      } else {
-        const grad = ctx.createRadialGradient(sx, sy, 2, sx, sy, rad);
-        grad.addColorStop(0, `rgba(255, 212, 102, ${0.52 * nightAmt})`);
-        grad.addColorStop(0.45, `rgba(255, 148, 52, ${0.22 * nightAmt})`);
-        grad.addColorStop(1, 'rgba(255, 120, 32, 0)');
-        ctx.fillStyle = grad;
+      mCtx.globalCompositeOperation = 'destination-out';
+      const cutLight = (wx: number, wy: number, radiusTiles: number, strength = 1) => {
+        const lx = ((wx - engine.camX) * scale + width * 0.5) * 0.5;
+        const ly = ((wy - engine.camY) * scale + height * 0.5) * 0.5;
+        const r = Math.max(6, radiusTiles * scale * 0.5);
+        if (lx + r < 0 || lx - r > mw || ly + r < 0 || ly - r > mh) return;
+        const g = mCtx.createRadialGradient(lx, ly, r * 0.22, lx, ly, r);
+        g.addColorStop(0, `rgba(0,0,0,${strength})`);
+        g.addColorStop(0.62, `rgba(0,0,0,${(strength * 0.68).toFixed(3)})`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        mCtx.fillStyle = g;
+        mCtx.beginPath();
+        mCtx.arc(lx, ly, r, 0, Math.PI * 2);
+        mCtx.fill();
+      };
+
+      // Clear neutral sight cone around camera center so surroundings stay readable
+      cutLight(engine.camX, engine.camY, eclipseAmt > 0.2 ? 3.2 : 4.2, eclipseAmt > 0.2 ? 0.72 : 0.64);
+
+      // Torches reveal a crisp wide white-clarity pool of true world colors
+      for (const tk of engine.torchKeys) {
+        const tile = engine.tiles.get(tk);
+        if (!tile || !tile.torch) continue;
+        const flick = 1 + Math.sin(t * 6.5 + tile.x * 2.1 + tile.y * 1.7) * 0.03;
+        cutLight(tile.x + 0.5, tile.y + 0.4, (eclipseAmt > 0.2 ? 3.1 : 3.6) * flick, 1);
       }
-      ctx.beginPath();
-      ctx.arc(sx, sy, rad, 0, Math.PI * 2);
-      ctx.fill();
+
+      // Buildings cast clean neutral visibility circles so architecture stays crisp
+      for (const b of engine.buildings) {
+        if (b.kind === 'garden') continue;
+        const isBig = b.kind === 'palace' || b.kind === 'hall' || b.kind === 'temple' || b.kind === 'tower' || b.kind === 'bastion';
+        const isShack = b.kind === 'wild_shack' || b.kind === 'npc_house_poor';
+        const rad = isBig ? 3.6 : isShack ? 1.85 : 2.65;
+        const str = isBig ? 0.98 : isShack ? 0.68 : 0.9;
+        cutLight(b.tx + 0.5, b.ty + 0.5, rad, str);
+      }
+
+      // Soft clarity halo around outdoor NPCs so moving villagers are never lost in darkness
+      for (const npc of engine.npcs) {
+        if (npc.insideBuildingId) continue;
+        cutLight(npc.x, npc.y - 0.15, npc.titleTier === 'hero' || npc.titleTier === 'legend' ? 2.1 : 1.35, 0.78);
+      }
+
+      // Grand City Barrier illuminates the entire city clearly
+      if (engine.cityBarrier) {
+        cutLight(engine.cityBarrier.centerX, engine.cityBarrier.centerY, engine.cityBarrier.radius + 1.2, 0.9);
+      }
+
+      ctx.drawImage(mCanvas, -width / 2, -height / 2, width, height);
+
+      // Tiny crisp white specular sparkle ONLY on torch flame centers (never washes ground colors!)
+      for (const tk of engine.torchKeys) {
+        const tile = engine.tiles.get(tk);
+        if (!tile || !tile.torch) continue;
+        if (tile.x < minX - 1 || tile.x > maxX + 1 || tile.y < minY - 1 || tile.y > maxY + 1) continue;
+        const sx = (tile.x + 0.5 - engine.camX) * scale;
+        const sy = (tile.y + 0.34 - engine.camY) * scale;
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.42 * combinedDark})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(2, scale * 0.14), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = `rgba(6, 10, 20, ${combinedDark})`;
+      ctx.fillRect(-width / 2 - 20, -height / 2 - 20, width + 40, height + 40);
     }
   } else if (engine.dayTime > 0.66 && engine.dayTime <= 0.82) {
-    ctx.fillStyle = 'rgba(232, 134, 62, 0.12)';
+    ctx.fillStyle = 'rgba(205, 132, 72, 0.08)';
     ctx.fillRect(-width / 2 - 20, -height / 2 - 20, width + 40, height + 40);
   }
 
@@ -436,6 +538,34 @@ export function renderKingdom(
       ctx.lineTo(rx - 8, ry + 18);
     }
     ctx.stroke();
+  } else if (weather === 'blood_moon') {
+    const pulse = 0.14 + Math.sin(t * 2.1) * 0.04;
+    ctx.fillStyle = `rgba(130, 22, 28, ${pulse})`;
+    ctx.fillRect(-width / 2 - 20, -height / 2 - 20, width + 40, height + 40);
+  } else if (weather === 'fog') {
+    ctx.fillStyle = 'rgba(46, 60, 50, 0.34)';
+    ctx.fillRect(-width / 2 - 20, -height / 2 - 20, width + 40, height + 40);
+    if (!lowQuality) {
+      ctx.fillStyle = 'rgba(130, 152, 134, 0.11)';
+      for (let i = 0; i < 6; i++) {
+        const fx = ((i * 210 + t * 18) % (width + 320)) - width / 2 - 160;
+        const fy = ((i * 130) % height) - height / 2;
+        ctx.beginPath();
+        ctx.ellipse(fx, fy, 130, 48, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (weather === 'eclipse') {
+    // Subtle violet floating embers during eclipse/ritual
+    ctx.fillStyle = 'rgba(182, 128, 255, 0.42)';
+    const embers = lowQuality ? 8 : 16;
+    for (let i = 0; i < embers; i++) {
+      const gx = ((i * 119 + Math.sin(t * 0.9 + i) * 32) % width) - width / 2;
+      const gy = height / 2 - ((i * 97 + t * 24) % height);
+      ctx.beginPath();
+      ctx.arc(gx, gy, 1.8 + (i % 2), 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (weather === 'golden') {
     ctx.fillStyle = 'rgba(255, 224, 118, 0.55)';
     for (let i = 0; i < 28; i++) {
@@ -465,7 +595,7 @@ export function renderKingdom(
   // Layer 8: Speech bubbles (NPCs & playful enemies)
   const usedBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
   for (const npc of engine.npcs) {
-    if (!npc.bubble) continue;
+    if (!npc.bubble || npc.insideBuildingId) continue;
     const sx = (npc.x - engine.camX) * scale;
     const sy = (npc.y - engine.camY) * scale;
     if (sx < -width / 2 - 80 || sx > width / 2 + 80 || sy < -height / 2 - 80 || sy > height / 2 + 80) continue;
@@ -597,11 +727,11 @@ function drawTorch(ctx: CanvasRenderingContext2D, sx: number, sy: number, scale:
   ctx.fillStyle = '#5c4b37';
   ctx.fillRect(cx - scale * 0.12, baseY - scale * 0.56, scale * 0.24, scale * 0.06);
 
-  // Warm flickering outer glow
-  const glowR = Math.max(2, scale * (0.28 + flick * 0.035));
+  // Crisp white lantern glow (no yellow wash)
+  const glowR = Math.max(2, scale * (0.24 + flick * 0.025));
   const glow = ctx.createRadialGradient(cx, baseY - scale * 0.65, 1, cx, baseY - scale * 0.65, glowR);
-  glow.addColorStop(0, 'rgba(255, 224, 118, 0.72)');
-  glow.addColorStop(1, 'rgba(255, 138, 36, 0)');
+  glow.addColorStop(0, 'rgba(255, 255, 255, 0.75)');
+  glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
   ctx.arc(cx, baseY - scale * 0.65, glowR, 0, Math.PI * 2);
@@ -1551,7 +1681,7 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-// Rotating colorful magic circle drawn on the ground beneath each NPC, colored by ability!
+// Procedurally generated unique magic circle drawn on the ground beneath each NPC (zero image assets!)
 function drawMagicCircle(
   ctx: CanvasRenderingContext2D,
   sx: number,
@@ -1561,10 +1691,19 @@ function drawMagicCircle(
   t: number,
   phase: number,
   intensity: number,
+  pattern?: MagicPattern,
 ) {
   if (intensity <= 0.02 || radius <= 2) return;
   const safeR = Math.max(4, radius);
-  const pulse = 1 + Math.sin(t * 5.2 + phase) * 0.045;
+  const pulseSpd = pattern?.pulseSpeed ?? 5.0;
+  const spinDir = pattern?.spinDir ?? 1;
+  const sides = Math.max(3, Math.min(8, pattern?.sides ?? 6));
+  const rings = Math.max(1, Math.min(3, pattern?.rings ?? 2));
+  const style = pattern?.style ?? 'star';
+  const secColor = pattern?.secondaryColor ?? '#ffffff';
+  const spokeCount = Math.max(4, Math.min(12, pattern?.spokeCount ?? 6));
+
+  const pulse = 1 + Math.sin(t * pulseSpd + phase) * 0.05;
   const r = safeR * pulse;
 
   ctx.save();
@@ -1572,72 +1711,320 @@ function drawMagicCircle(
   ctx.scale(1, 0.48);
 
   // Soft radiant ground aura
-  const aura = ctx.createRadialGradient(0, 0, Math.max(0.5, r * 0.1), 0, 0, r * 1.25);
+  const aura = ctx.createRadialGradient(0, 0, Math.max(0.5, r * 0.1), 0, 0, r * 1.28);
   aura.addColorStop(0, hexToRgba(color, 0.34 * intensity));
-  aura.addColorStop(0.65, hexToRgba(color, 0.14 * intensity));
+  aura.addColorStop(0.65, hexToRgba(color, 0.13 * intensity));
   aura.addColorStop(1, hexToRgba(color, 0));
   ctx.fillStyle = aura;
   ctx.beginPath();
-  ctx.arc(0, 0, Math.max(1, r * 1.25), 0, Math.PI * 2);
+  ctx.arc(0, 0, Math.max(1, r * 1.28), 0, Math.PI * 2);
   ctx.fill();
 
-  // Outer clockwise rotating rune ring
+  // Outer rotating rings
   ctx.save();
-  ctx.rotate(t * (0.95 + intensity * 1.15) + phase);
-  ctx.strokeStyle = hexToRgba(color, 0.85 * intensity);
-  ctx.lineWidth = Math.max(1.2, safeR * 0.065);
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Outer dashed accent ring
-  ctx.setLineDash([Math.max(2, r * 0.22), Math.max(2, r * 0.14)]);
-  ctx.lineWidth = Math.max(1, safeR * 0.045);
-  ctx.strokeStyle = hexToRgba('#ffffff', 0.65 * intensity);
-  ctx.beginPath();
-  ctx.arc(0, 0, Math.max(1, r * 0.86), 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.rotate(t * spinDir * (0.9 + intensity * 1.15) + phase);
+  for (let ri = 0; ri < rings; ri++) {
+    const rr = r * (1 - ri * 0.15);
+    ctx.strokeStyle = hexToRgba(ri % 2 === 0 ? color : secColor, (0.85 - ri * 0.12) * intensity);
+    ctx.lineWidth = Math.max(1.0, safeR * (0.06 - ri * 0.01));
+    if (ri === 1) {
+      ctx.setLineDash([Math.max(2, rr * 0.2), Math.max(2, rr * 0.14)]);
+    } else {
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1, rr), 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.setLineDash([]);
 
-  // Orbiting glowing rune orbs around the circle perimeter
-  const orbCount = 6;
-  for (let i = 0; i < orbCount; i++) {
-    const a = (i * Math.PI * 2) / orbCount;
-    const ox = Math.cos(a) * r;
-    const oy = Math.sin(a) * r;
-    ctx.fillStyle = hexToRgba('#ffffff', 0.9 * intensity);
+  // Orbiting glowing nodes matching pattern sides
+  for (let i = 0; i < sides; i++) {
+    const a = (i * Math.PI * 2) / sides;
+    ctx.fillStyle = hexToRgba(i % 2 === 0 ? secColor : color, 0.92 * intensity);
     ctx.beginPath();
-    ctx.arc(ox, oy, Math.max(0.8, safeR * 0.065), 0, Math.PI * 2);
+    ctx.arc(Math.cos(a) * r, Math.sin(a) * r, Math.max(0.9, safeR * 0.065), 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
 
-  // Inner counter-clockwise rotating 6-point hexagram star
+  // Inner unique counter-rotating procedural geometry!
   ctx.save();
-  ctx.rotate(-t * (1.25 + intensity * 1.35) - phase * 0.7);
-  ctx.strokeStyle = hexToRgba(color, 0.9 * intensity);
-  ctx.lineWidth = Math.max(1.1, safeR * 0.05);
-  const starR = Math.max(2, r * 0.76);
-  for (let tri = 0; tri < 2; tri++) {
+  ctx.rotate(-t * spinDir * (1.2 + intensity * 1.3) - phase * 0.7);
+  ctx.strokeStyle = hexToRgba(color, 0.92 * intensity);
+  ctx.lineWidth = Math.max(1.05, safeR * 0.048);
+  const innerR = Math.max(2, r * 0.76);
+
+  if (style === 'star') {
+    const step = Math.max(2, Math.floor((sides - 1) / 2));
     ctx.beginPath();
-    for (let v = 0; v < 3; v++) {
-      const a = (v * Math.PI * 2) / 3 + (tri * Math.PI) / 3;
-      const vx = Math.cos(a) * starR;
-      const vy = Math.sin(a) * starR;
-      if (v === 0) ctx.moveTo(vx, vy);
+    for (let i = 0; i <= sides; i++) {
+      const a = ((i * step) % sides) * ((Math.PI * 2) / sides);
+      const vx = Math.cos(a) * innerR;
+      const vy = Math.sin(a) * innerR;
+      if (i === 0) ctx.moveTo(vx, vy);
       else ctx.lineTo(vx, vy);
     }
     ctx.closePath();
     ctx.stroke();
+  } else if (style === 'polygon') {
+    for (let layer = 0; layer < 2; layer++) {
+      const lr = innerR * (layer === 0 ? 1 : 0.62);
+      const offset = layer === 0 ? 0 : Math.PI / sides;
+      ctx.strokeStyle = hexToRgba(layer === 0 ? color : secColor, 0.85 * intensity);
+      ctx.beginPath();
+      for (let i = 0; i <= sides; i++) {
+        const a = (i * Math.PI * 2) / sides + offset;
+        if (i === 0) ctx.moveTo(Math.cos(a) * lr, Math.sin(a) * lr);
+        else ctx.lineTo(Math.cos(a) * lr, Math.sin(a) * lr);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } else if (style === 'petals') {
+    ctx.strokeStyle = hexToRgba(color, 0.88 * intensity);
+    for (let i = 0; i < sides; i++) {
+      const a = (i * Math.PI * 2) / sides;
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(a) * innerR * 0.55, Math.sin(a) * innerR * 0.55, innerR * 0.42, innerR * 0.16, a, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (style === 'spiral') {
+    ctx.strokeStyle = hexToRgba(secColor, 0.8 * intensity);
+    ctx.beginPath();
+    for (let s = 0; s <= 24; s++) {
+      const frac = s / 24;
+      const a = frac * Math.PI * 3.5;
+      const sr = innerR * frac;
+      if (s === 0) ctx.moveTo(Math.cos(a) * sr, Math.sin(a) * sr);
+      else ctx.lineTo(Math.cos(a) * sr, Math.sin(a) * sr);
+    }
+    ctx.stroke();
+  } else if (style === 'runic') {
+    ctx.strokeStyle = hexToRgba(secColor, 0.78 * intensity);
+    for (let i = 0; i < spokeCount; i++) {
+      const a = (i * Math.PI * 2) / spokeCount;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * innerR * 0.35, Math.sin(a) * innerR * 0.35);
+      ctx.lineTo(Math.cos(a) * innerR, Math.sin(a) * innerR);
+      ctx.stroke();
+    }
+  } else {
+    // orbit_shards
+    for (let i = 0; i < sides; i++) {
+      const a = (i * Math.PI * 2) / sides;
+      ctx.save();
+      ctx.rotate(a);
+      ctx.fillStyle = hexToRgba(i % 2 === 0 ? color : secColor, 0.85 * intensity);
+      ctx.beginPath();
+      ctx.moveTo(innerR, 0);
+      ctx.lineTo(innerR * 0.65, -safeR * 0.08);
+      ctx.lineTo(innerR * 0.65, safeR * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
   }
-  // Core inner circle
-  ctx.strokeStyle = hexToRgba('#ffffff', 0.72 * intensity);
+
+  // Core inner ring
+  ctx.strokeStyle = hexToRgba(secColor, 0.75 * intensity);
   ctx.lineWidth = Math.max(0.8, safeR * 0.035);
   ctx.beginPath();
-  ctx.arc(0, 0, Math.max(1, r * 0.36), 0, Math.PI * 2);
+  ctx.arc(0, 0, Math.max(1, r * 0.32), 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 
+  ctx.restore();
+}
+
+function drawSpellBolt(
+  ctx: CanvasRenderingContext2D,
+  sb: SpellBolt,
+  camX: number,
+  camY: number,
+  scale: number,
+) {
+  const sx = (sb.x - camX) * scale;
+  const sy = (sb.y - camY) * scale;
+  const alpha = Math.max(0, Math.min(1, sb.life / Math.max(0.05, sb.maxLife)));
+  const sz = Math.max(3, scale * 0.16 * sb.size);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(sb.angle);
+  ctx.globalAlpha = alpha;
+
+  if (sb.style === 'bolt') {
+    ctx.strokeStyle = sb.color;
+    ctx.lineWidth = Math.max(2, sz * 0.55);
+    ctx.beginPath();
+    ctx.moveTo(-sz * 1.4, 0);
+    ctx.lineTo(sz * 1.1, 0);
+    ctx.stroke();
+    ctx.fillStyle = sb.secondaryColor;
+    ctx.beginPath();
+    ctx.arc(sz * 0.9, 0, sz * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (sb.style === 'crescent') {
+    ctx.strokeStyle = sb.color;
+    ctx.lineWidth = Math.max(2.2, sz * 0.6);
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * 1.1, -Math.PI * 0.42, Math.PI * 0.42);
+    ctx.stroke();
+    ctx.strokeStyle = sb.secondaryColor;
+    ctx.lineWidth = Math.max(1.2, sz * 0.25);
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * 1.1, -Math.PI * 0.35, Math.PI * 0.35);
+    ctx.stroke();
+  } else if (sb.style === 'ring_wave') {
+    const exp = 1 + (1 - alpha) * 1.8;
+    ctx.strokeStyle = sb.color;
+    ctx.lineWidth = Math.max(1.6, sz * 0.35);
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * exp, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (sb.style === 'shard') {
+    ctx.fillStyle = sb.color;
+    ctx.beginPath();
+    ctx.moveTo(sz * 1.35, 0);
+    ctx.lineTo(-sz * 0.4, -sz * 0.55);
+    ctx.lineTo(-sz * 0.9, 0);
+    ctx.lineTo(-sz * 0.4, sz * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = sb.secondaryColor;
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // orb
+    ctx.fillStyle = sb.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = sb.secondaryColor;
+    ctx.beginPath();
+    ctx.arc(0, 0, sz * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCityBarrierGround(
+  ctx: CanvasRenderingContext2D,
+  barrier: CityBarrier,
+  camX: number,
+  camY: number,
+  scale: number,
+  t: number,
+) {
+  const sx = (barrier.centerX - camX) * scale;
+  const sy = (barrier.centerY - camY) * scale;
+  const r = barrier.radius * scale;
+  const fade = Math.min(1, barrier.remaining / 4);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.globalAlpha = fade;
+
+  // Soft radiant wash inside entire protected city
+  const wash = ctx.createRadialGradient(0, 0, r * 0.15, 0, 0, r);
+  wash.addColorStop(0, hexToRgba(barrier.secondaryColor, 0.08));
+  wash.addColorStop(0.75, hexToRgba(barrier.color, 0.09));
+  wash.addColorStop(1, hexToRgba(barrier.color, 0.24));
+  ctx.fillStyle = wash;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Giant outer counter-rotating rune ring covering the whole kingdom
+  ctx.save();
+  ctx.rotate(t * 0.14);
+  ctx.strokeStyle = hexToRgba(barrier.color, 0.65);
+  ctx.lineWidth = Math.max(2, scale * 0.09);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.setLineDash([Math.max(8, scale * 0.5), Math.max(6, scale * 0.3)]);
+  ctx.strokeStyle = hexToRgba(barrier.secondaryColor, 0.55);
+  ctx.lineWidth = Math.max(1.5, scale * 0.055);
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.94, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Giant geometric star polygon spanning city
+  const sides = Math.max(5, Math.min(8, barrier.sides));
+  ctx.strokeStyle = hexToRgba(barrier.color, 0.36);
+  ctx.lineWidth = Math.max(1.5, scale * 0.065);
+  ctx.beginPath();
+  for (let i = 0; i <= sides; i++) {
+    const a = (i * Math.PI * 2) / sides;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9);
+    else ctx.lineTo(Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+
+  // Inner counter-rotating sacred geometric weave
+  ctx.save();
+  ctx.rotate(-t * 0.19);
+  ctx.strokeStyle = hexToRgba(barrier.secondaryColor, 0.34);
+  ctx.lineWidth = Math.max(1.4, scale * 0.05);
+  const step = Math.max(2, Math.floor((sides - 1) / 2));
+  ctx.beginPath();
+  for (let i = 0; i <= sides; i++) {
+    const a = ((i * step) % sides) * ((Math.PI * 2) / sides);
+    if (i === 0) ctx.moveTo(Math.cos(a) * r * 0.88, Math.sin(a) * r * 0.88);
+    else ctx.lineTo(Math.cos(a) * r * 0.88, Math.sin(a) * r * 0.88);
+  }
+  ctx.closePath();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawCityBarrierDomeRim(
+  ctx: CanvasRenderingContext2D,
+  barrier: CityBarrier,
+  camX: number,
+  camY: number,
+  scale: number,
+  t: number,
+) {
+  const sx = (barrier.centerX - camX) * scale;
+  const sy = (barrier.centerY - camY) * scale;
+  const r = barrier.radius * scale;
+  const fade = Math.min(1, barrier.remaining / 4);
+  const pulse = 0.72 + Math.sin(t * 3.8) * 0.22;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.globalAlpha = fade * pulse;
+  ctx.strokeStyle = hexToRgba(barrier.color, 0.88);
+  ctx.lineWidth = Math.max(2.5, scale * 0.1);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Orbiting glowing barrier pillars along rim
+  const pillars = 12;
+  for (let i = 0; i < pillars; i++) {
+    const a = t * 0.22 + (i * Math.PI * 2) / pillars;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    ctx.fillStyle = barrier.secondaryColor;
+    ctx.beginPath();
+    ctx.arc(px, py, Math.max(2.5, scale * 0.11), 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -1650,33 +2037,49 @@ function drawNpc(
   t: number,
   selected: boolean,
 ) {
-  const moving = Math.hypot(npc.targetX - npc.x, npc.targetY - npc.y) > 0.15;
+  const talking = (npc.talkTimer ?? 0) > 0;
+  const saluting = npc.intent === 'salute_line' && (npc.saluteTimer ?? 0) > 0;
+  const moving = !talking && Math.hypot(npc.targetX - npc.x, npc.targetY - npc.y) > 0.15;
   const bob = moving ? Math.abs(Math.sin(npc.walkPhase)) * scale * 0.09 : 0;
   const sq = npc.squash * 0.24;
 
-  // Rotating colorful ability-matched magic circle beneath NPC boots
+  // Rotating colorful unique procedural magic circle beneath NPC boots
   const activeCast = (npc.magicTimer ?? 0) > 0;
-  const abilityColor = npc.magicColor ?? npc.abilities[0]?.color ?? '#ffd866';
+  const hasBuff = (npc.buffTimer ?? 0) > 0;
+  const abilityColor = npc.magicColor ?? npc.magicPattern?.primaryColor ?? npc.abilities[0]?.color ?? '#ffd866';
   const showAmbient =
     selected ||
+    hasBuff ||
     npc.role === 'Putri' ||
     npc.role === 'Pendeta' ||
     npc.role === 'Ksatria' ||
     npc.role === 'Petualang' ||
+    npc.titleTier === 'hero' ||
+    npc.titleTier === 'legend' ||
     npc.intent === 'work_station' ||
     npc.intent === 'socialize' ||
     npc.intent === 'patrol' ||
-    npc.intent === 'chase_enemy';
+    npc.intent === 'chase_enemy' ||
+    npc.intent === 'cast_grand_magic';
   const magicIntensity = activeCast
-    ? Math.min(1, 0.55 + Math.min(1, (npc.magicTimer ?? 0) * 0.9) * 0.45)
-    : selected
+    ? Math.min(1, 0.58 + Math.min(1, (npc.magicTimer ?? 0) * 0.9) * 0.42)
+    : selected || hasBuff
       ? 0.65
       : showAmbient
         ? 0.36
-        : 0.22;
+        : 0.2;
   const phase = npc.id.length * 1.37 + (npc.id.charCodeAt(npc.id.length - 1) || 0) * 0.21;
-  const circleRadius = scale * (activeCast ? 0.68 : selected ? 0.54 : 0.44);
-  drawMagicCircle(ctx, sx, sy + scale * 0.04, circleRadius, abilityColor, t, phase, magicIntensity);
+  const circleRadius = scale * (npc.intent === 'cast_grand_magic' ? 1.05 : activeCast ? 0.68 : selected ? 0.54 : 0.44);
+  drawMagicCircle(ctx, sx, sy + scale * 0.04, circleRadius, abilityColor, t, phase, magicIntensity, npc.magicPattern);
+
+  // Subtle salute stance shimmer
+  if (saluting && !moving) {
+    ctx.strokeStyle = 'rgba(245, 206, 98, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + scale * 0.04, scale * 0.3, scale * 0.14, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   if (selected) {
     ctx.strokeStyle = '#ffd966';
@@ -1834,6 +2237,34 @@ function drawNpc(
   }
 
   ctx.restore();
+
+  // Crisp health bar above injured NPCs
+  if (npc.maxHp && npc.hp !== undefined && npc.hp < npc.maxHp) {
+    const ratio = Math.max(0, Math.min(1, npc.hp / npc.maxHp));
+    const bw = Math.max(18, scale * 0.52);
+    const bh = Math.max(3, scale * 0.09);
+    const bx = sx - bw * 0.5;
+    const by = sy - scale * 0.76 - bob;
+    ctx.fillStyle = 'rgba(18, 12, 10, 0.78)';
+    ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    ctx.fillStyle = ratio > 0.5 ? '#5ec963' : ratio > 0.25 ? '#f0b842' : '#e0483e';
+    ctx.fillRect(bx, by, bw * ratio, bh);
+  }
+
+  // Earned heroic / legendary title crest above NPC
+  if (npc.title && (npc.titleTier === 'hero' || npc.titleTier === 'legend' || selected)) {
+    ctx.save();
+    ctx.font = `700 ${Math.max(8, Math.round(scale * 0.22))}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const ty = sy - scale * (npc.maxHp && npc.hp !== undefined && npc.hp < npc.maxHp ? 0.94 : 0.86) - bob;
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.82)';
+    ctx.strokeText(npc.title, sx, ty);
+    ctx.fillStyle = npc.titleColor ?? '#ffd966';
+    ctx.fillText(npc.title, sx, ty);
+    ctx.restore();
+  }
 }
 
 function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, sx: number, sy: number, scale: number) {
@@ -1857,6 +2288,58 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, sx: number, sy
     ctx.lineTo(-scale * 0.2, 0);
     ctx.closePath();
     ctx.fill();
+  } else if (e.kind === 'wolf') {
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
+    drawRoundRect(ctx, -scale * 0.24, -scale * 0.28, scale * 0.44, scale * 0.2, scale * 0.08);
+    ctx.fill();
+    // Legs
+    ctx.fillRect(-scale * 0.2, -scale * 0.1, scale * 0.07, scale * 0.12);
+    ctx.fillRect(scale * 0.1, -scale * 0.1, scale * 0.07, scale * 0.12);
+    // Head + pointed ears
+    ctx.beginPath();
+    ctx.arc(-scale * 0.2, -scale * 0.3, scale * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.28, -scale * 0.38);
+    ctx.lineTo(-scale * 0.24, -scale * 0.52);
+    ctx.lineTo(-scale * 0.18, -scale * 0.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.16, -scale * 0.38);
+    ctx.lineTo(-scale * 0.11, -scale * 0.52);
+    ctx.lineTo(-scale * 0.08, -scale * 0.38);
+    ctx.closePath();
+    ctx.fill();
+    // Tail
+    ctx.fillRect(scale * 0.18, -scale * 0.26, scale * 0.12, scale * 0.07);
+  } else if (e.kind === 'golem') {
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
+    drawRoundRect(ctx, -scale * 0.28, -scale * 0.56, scale * 0.56, scale * 0.52, scale * 0.1);
+    ctx.fill();
+    ctx.fillStyle = '#536166';
+    ctx.fillRect(-scale * 0.34, -scale * 0.46, scale * 0.12, scale * 0.32);
+    ctx.fillRect(scale * 0.22, -scale * 0.46, scale * 0.12, scale * 0.32);
+    // Glowing rune core
+    ctx.fillStyle = '#5ee8cf';
+    ctx.fillRect(-scale * 0.08, -scale * 0.34, scale * 0.16, scale * 0.12);
+    ctx.fillStyle = '#4e7346';
+    ctx.fillRect(-scale * 0.22, -scale * 0.58, scale * 0.22, scale * 0.08);
+  } else if (e.kind === 'wraith') {
+    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : 'rgba(66, 48, 108, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.2, -scale * 0.02);
+    ctx.lineTo(-scale * 0.15, -scale * 0.52);
+    ctx.quadraticCurveTo(0, -scale * 0.72, scale * 0.15, -scale * 0.52);
+    ctx.lineTo(scale * 0.2, -scale * 0.02);
+    ctx.lineTo(scale * 0.08, -scale * 0.1);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(-scale * 0.08, -scale * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#b48bff';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
   } else {
     ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
     drawRoundRect(ctx, -scale * 0.14, -scale * 0.34, scale * 0.28, scale * 0.32, scale * 0.09);
@@ -1880,17 +2363,25 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, sx: number, sy
     }
   }
 
-  // Cute tiny eyes
-  ctx.fillStyle = '#1e1612';
-  ctx.fillRect(-scale * 0.07, e.kind === 'slime' ? -scale * 0.18 : -scale * 0.46, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
-  ctx.fillRect(scale * 0.03, e.kind === 'slime' ? -scale * 0.18 : -scale * 0.46, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
+  // Eyes matched to species
+  ctx.fillStyle = e.kind === 'wolf' ? '#ffbc42' : e.kind === 'wraith' ? '#8bf6ff' : e.kind === 'golem' ? '#5ee8cf' : '#1e1612';
+  const eyeY =
+    e.kind === 'slime' ? -scale * 0.18
+      : e.kind === 'wolf' ? -scale * 0.33
+        : e.kind === 'golem' ? -scale * 0.48
+          : e.kind === 'wraith' ? -scale * 0.48
+            : -scale * 0.46;
+  const eyeX = e.kind === 'wolf' ? -scale * 0.24 : -scale * 0.07;
+  const eyeGap = e.kind === 'wolf' ? scale * 0.07 : scale * 0.1;
+  ctx.fillRect(eyeX, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
+  ctx.fillRect(eyeX + eyeGap, eyeY, Math.max(1.5, scale * 0.04), Math.max(1.5, scale * 0.04));
 
   ctx.restore();
 
-  // Subtle low-threat HP pips
+  // Subtle HP pips
   for (let i = 0; i < e.maxHp; i++) {
-    ctx.fillStyle = i < e.hp ? '#e05a4d' : 'rgba(20, 20, 20, 0.35)';
-    ctx.fillRect(sx - (e.maxHp * 4) + i * 8, sy - scale * 0.64, 6, 3);
+    ctx.fillStyle = i < e.hp ? (e.isMonster ? '#e09a3d' : '#e05a4d') : 'rgba(20, 20, 20, 0.35)';
+    ctx.fillRect(sx - (e.maxHp * 4) + i * 8, sy - scale * 0.68, 6, 3);
   }
 }
 

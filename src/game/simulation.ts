@@ -2,16 +2,21 @@ import { sfx } from './audio';
 import {
   BIOME_LABELS,
   buildSocialDialogue,
+  computeNpcTitle,
+  createEmptyNpcStats,
   createInitialMarket,
   createLowThreatEnemy,
   createProceduralNpc,
   createRoyalCourt,
+  createWildMonster,
   fuseBuildingWithNeighbor,
   generateBaseTile,
+  generateMagicPattern,
   generateProceduralEvent,
   generateProceduralTool,
   generateSeedBlueprints,
   generateStarterTools,
+  getRoleMaxHp,
   getWealthTier,
   relationshipLabel,
 } from './procedural';
@@ -20,12 +25,18 @@ import {
   BuildingBlueprint,
   BuildingInstance,
   BuildingKind,
+  BulkCommandKind,
+  BulkTargetScope,
   CHUNK_SIZE,
   ChronicleEntry,
+  CityBarrier,
   EnemyEntity,
+  EventKind,
   FloatingText,
   GameMode,
+  GovernmentType,
   HudSnapshot,
+  MagicPattern,
   MarketItem,
   MemoryEntry,
   NpcEntity,
@@ -33,10 +44,13 @@ import {
   NPC_JOB_LABELS,
   NpcProtocol,
   Particle,
+  PendingDilemma,
   ProceduralTool,
   RESOURCE_LABELS,
   ResourceKey,
   RoadType,
+  SpellBolt,
+  TaxLevel,
   TILE_PX,
   TileData,
   ToolKind,
@@ -117,12 +131,23 @@ export class KingdomEngine {
   public activeBuildKind: BuildingKind = 'house';
   public buildRotation: 0 | 1 | 2 | 3 = 0;
   public npcProtocol: NpcProtocol = 'free';
+  public government: GovernmentType = 'democracy';
+  public taxLevel: TaxLevel = 'normal';
+  public curfewActive = false;
+  public darknessOverlay = 0;
+  public cityBarrier: CityBarrier | null = null;
+  public npcDeathCount = 0;
+  public totalTaxCollected = 0;
+  public spellBolts: SpellBolt[] = [];
+  private spellBoltPool: SpellBolt[] = [];
+  public pendingDilemma: PendingDilemma | null = null;
   public selectedNpcId: string | null = null;
   public hoverTile: { x: number; y: number } = { x: 0, y: 0 };
 
   private marketTickTimer = 0;
   private passiveTickTimer = 0;
   private enemySpawnTimer = 95;
+  private monsterSpawnTimer = 18;
   private merchantTimer = 58;
   private tilePruneTimer = 0;
   private snapshotTimer = 0;
@@ -185,6 +210,10 @@ export class KingdomEngine {
       const f = this.floatingTexts.pop();
       if (f && this.floatingTextPool.length < MAX_FLOATING_TEXTS) this.floatingTextPool.push(f);
     }
+    while (this.spellBolts.length > 0) {
+      const sb = this.spellBolts.pop();
+      if (sb && this.spellBoltPool.length < 48) this.spellBoltPool.push(sb);
+    }
     this.shakeAmount = 0;
     this.hitstopTimer = 0;
   }
@@ -222,6 +251,7 @@ export class KingdomEngine {
     this.activeEvent = null;
     this.nextEventIn = 95;
     this.enemySpawnTimer = 95;
+    this.monsterSpawnTimer = 18;
     this.merchantTimer = 58;
     this.marketTickTimer = 0;
     this.passiveTickTimer = 0;
@@ -232,6 +262,14 @@ export class KingdomEngine {
     this.toastTimer = 0;
     this.titleAngle = 0;
     this.npcProtocol = 'free';
+    this.government = 'democracy';
+    this.taxLevel = 'normal';
+    this.curfewActive = false;
+    this.darknessOverlay = 0;
+    this.cityBarrier = null;
+    this.npcDeathCount = 0;
+    this.totalTaxCollected = 0;
+    this.pendingDilemma = null;
     this.buildRotation = 0;
     this.viewMode = 'world';
 
@@ -333,8 +371,10 @@ export class KingdomEngine {
     // Create the Royal Court inside Istana Singgasana (Putri, Maid, Penyair, 2 Ksatria)
     this.courtNpcs = createRoyalCourt(this.rng, 1);
 
-    // Add 1 playful low-threat slime far on outskirts so guard has something alive to patrol near
-    this.enemies.push(createLowThreatEnemy(this.rng, 7.5, -3.5));
+    // Add 3 wilderness monsters far outside the village so Adventurers can hunt real beasts!
+    this.spawnWildMonsterFar();
+    this.spawnWildMonsterFar();
+    this.spawnWildMonsterFar();
 
     this.addChronicle('event', `Kerajaan & Istana berdiri dengan seed ${this.seed}.`);
     this.mode = startPlaying ? 'PLAYING' : 'TITLE_MENU';
@@ -422,6 +462,9 @@ export class KingdomEngine {
         happiness: this.happiness,
         loyalty: this.loyalty,
         piety: this.piety,
+        government: this.government,
+        taxLevel: this.taxLevel,
+        curfewActive: this.curfewActive,
         npcProtocol: this.npcProtocol,
         modifiedTiles,
         buildings: this.buildings,
@@ -492,6 +535,12 @@ export class KingdomEngine {
       this.happiness = sanitizeNum(data.happiness, 78, 0, 100);
       this.loyalty = sanitizeNum(data.loyalty, 80, 0, 100);
       this.piety = sanitizeNum(data.piety, 45, 0, 100);
+      this.government = data.government === 'authoritarian' ? 'authoritarian' : 'democracy';
+      this.taxLevel = data.taxLevel === 'low' || data.taxLevel === 'high' ? data.taxLevel : 'normal';
+      this.curfewActive = Boolean(data.curfewActive);
+      this.darknessOverlay = 0;
+      this.pendingDilemma = null;
+      this.monsterSpawnTimer = 14;
       this.npcProtocol =
         data.npcProtocol === 'free' || data.npcProtocol === 'gather' || data.npcProtocol === 'idle'
           ? data.npcProtocol
@@ -551,6 +600,19 @@ export class KingdomEngine {
           buildCooldown: sanitizeNum(n.buildCooldown, 24, 0, 120),
           socialCooldown: sanitizeNum(n.socialCooldown, 4, 0, 60),
           magicTimer: sanitizeNum(n.magicTimer, 0, 0, 10),
+          magicPattern: n.magicPattern ?? generateMagicPattern(this.rng, n.abilities?.[0]?.color ?? n.tunicColor ?? '#ffd866', n.role),
+          stats: {
+            ...createEmptyNpcStats(),
+            ...(n.stats ?? {}),
+          },
+          talkTimer: 0,
+          buffTimer: 0,
+          saluteTimer: 0,
+          hp: sanitizeNum(n.hp, getRoleMaxHp(n.role), 1, 40),
+          maxHp: sanitizeNum(n.maxHp, getRoleMaxHp(n.role), 6, 40),
+          insideBuildingId: null,
+          insideTimer: 0,
+          attackedCooldown: 0,
           targetNpcId: null,
           targetEnemyId: null,
         }));
@@ -638,6 +700,11 @@ export class KingdomEngine {
         this.regrowKeys.delete(tk);
         this.modifiedKeys.add(tk);
       }
+
+      // Ensure wilderness has monsters for Adventurers after loading a save
+      this.spawnWildMonsterFar();
+      this.spawnWildMonsterFar();
+      this.spawnWildMonsterFar();
 
       this.mode = 'PLAYING';
       this.showToast(`Dunia ${this.seed} dimuat`);
@@ -783,6 +850,508 @@ export class KingdomEngine {
     this.emitSnapshot(true);
   }
 
+  public setGovernment(gov: GovernmentType) {
+    if (this.government === gov) return;
+    sfx.unlock();
+    this.government = gov;
+    if (gov === 'authoritarian') {
+      this.loyalty = Math.max(10, this.loyalty - 8);
+      this.happiness = Math.max(15, this.happiness - 6);
+      this.addChronicle('royal', 'Kerajaan beralih ke pemerintahan Otoriter. Pajak lebih besar, namun rakyat gelisah.');
+      this.showToast('Rezim: Otoriter (Pajak ↑, Kontrol penuh)');
+      sfx.eventChime(false);
+    } else {
+      this.curfewActive = false;
+      this.loyalty = Math.min(100, this.loyalty + 6);
+      this.happiness = Math.min(100, this.happiness + 8);
+      this.addChronicle('royal', 'Kerajaan beralih ke pemerintahan Demokrasi. Rakyat bersorak gembira!');
+      this.showToast('Rezim: Demokrasi (Bahagia ↑, Damai)');
+      sfx.eventChime(true);
+    }
+    this.emitSnapshot(true);
+  }
+
+  public setTaxLevel(level: TaxLevel) {
+    if (this.taxLevel === level) return;
+    sfx.unlock();
+    sfx.click();
+    this.taxLevel = level;
+    const labels: Record<TaxLevel, string> = {
+      low: 'Pajak Rendah (Rakyat senang)',
+      normal: 'Pajak Normal (Seimbang)',
+      high: 'Pajak Tinggi (Koin ↑, Bahagia ↓)',
+    };
+    this.addChronicle('royal', `Tingkat pajak ditetapkan ke ${labels[level]}.`);
+    this.showToast(labels[level]);
+    this.emitSnapshot(true);
+  }
+
+  public toggleCurfew() {
+    sfx.unlock();
+    this.curfewActive = !this.curfewActive;
+    if (this.curfewActive) {
+      this.happiness = Math.max(10, this.happiness - 4);
+      this.addChronicle('dark', 'Jam malam diberlakukan. Warga diminta waspada di dalam desa.');
+      this.showToast('Jam Malam aktif');
+      sfx.eventChime(false);
+    } else {
+      this.happiness = Math.min(100, this.happiness + 3);
+      this.addChronicle('royal', 'Jam malam dicabut. Warga bebas beraktivitas malam.');
+      this.showToast('Jam Malam dicabut');
+      sfx.click();
+    }
+    this.emitSnapshot(true);
+  }
+
+  public royalDarkAction(action: 'referendum' | 'welfare' | 'public_execution' | 'summon_eclipse') {
+    sfx.unlock();
+    if (action === 'referendum') {
+      if (this.coins < 20) {
+        this.showToast('Butuh 20 Koin untuk Musyawarah Rakyat');
+        sfx.error();
+        return;
+      }
+      this.coins -= 20;
+      this.loyalty = Math.min(100, this.loyalty + 14);
+      this.happiness = Math.min(100, this.happiness + 10);
+      for (const n of this.npcs) {
+        n.happiness = Math.min(100, n.happiness + 10);
+        if (this.rng() < 0.35) {
+          n.bubble = { text: 'Suara kami didengar pemimpin!', topic: 'royal', ttl: 4, maxTtl: 4 };
+        }
+      }
+      this.addChronicle('royal', 'Musyawarah Rakyat digelar (+14 Loyalitas, +10 Bahagia).');
+      this.showToast('Musyawarah berhasil! (+14 Loyalitas)');
+      sfx.eventChime(true);
+    } else if (action === 'welfare') {
+      if (this.coins < 25) {
+        this.showToast('Butuh 25 Koin untuk Bantuan Sosial');
+        sfx.error();
+        return;
+      }
+      this.coins -= 25;
+      this.resources.food += 10;
+      this.happiness = Math.min(100, this.happiness + 12);
+      for (const n of this.npcs) {
+        if (!n.isVisitor) n.coins += 4;
+      }
+      this.addChronicle('royal', 'Bantuan Sosial dibagikan kepada seluruh warga (+10 Pangan, +12 Bahagia).');
+      this.showToast('Bantuan Sosial dibagikan!');
+      sfx.coin();
+    } else if (action === 'public_execution') {
+      this.triggerDarkEvent('dark_execution');
+      return;
+    } else if (action === 'summon_eclipse') {
+      this.triggerDarkEvent('dark_eclipse');
+      return;
+    }
+    this.emitSnapshot(true);
+  }
+
+  public executeNpcById(npcId: string) {
+    const idx = this.npcs.findIndex((n) => n.id === npcId && !n.isVisitor);
+    if (idx < 0) return;
+    const victim = this.npcs[idx];
+    const name = victim.name;
+    const vx = victim.x;
+    const vy = victim.y;
+
+    // Stylized non-graphic dramatic puff burst
+    this.spawnBurst(vx, vy, '#7a1c1c', 16, 'circle', 2.8);
+    this.spawnBurst(vx, vy, '#1a1118', 18, 'square', 2.4);
+    this.spawnFloatText(vx, vy - 0.35, `Vonis: ${name.split(' ')[0]}`, '#ff9c9c');
+    this.shakeAmount = Math.max(this.shakeAmount, 7.5);
+    this.darknessOverlay = Math.max(this.darknessOverlay, 0.58);
+
+    this.npcs.splice(idx, 1);
+    if (this.selectedNpcId === npcId) this.selectedNpcId = null;
+    for (const other of this.npcs) {
+      if (other.targetNpcId === npcId) {
+        other.targetNpcId = null;
+        other.intent = 'idle';
+      }
+      other.happiness = Math.max(10, other.happiness - 14);
+      this.pushMemory(other, {
+        id: `mem_exec_${Date.now()}_${other.id}`,
+        day: this.day,
+        kind: 'event',
+        subjectName: name,
+        summary: `Terkejut menyaksikan sidang pemenggalan ${name}.`,
+        sentiment: -3,
+      });
+      if (this.rng() < 0.65) {
+        other.bubble = {
+          text: this.government === 'authoritarian' ? 'Ampun Paduka! Kami patuh...' : 'Betapa kelamnya hari ini!',
+          topic: 'event',
+          ttl: 4.5,
+          maxTtl: 4.5,
+        };
+      }
+    }
+
+    if (this.government === 'authoritarian') {
+      this.loyalty = Math.min(100, this.loyalty + 6);
+      this.happiness = Math.max(12, this.happiness - 10);
+      this.piety = Math.max(0, this.piety - 8);
+    } else {
+      this.loyalty = Math.max(8, this.loyalty - 16);
+      this.happiness = Math.max(10, this.happiness - 15);
+      this.piety = Math.max(0, this.piety - 10);
+    }
+    this.addChronicle('dark', `Sidang kelam: ${name} dijatuhi hukuman pemenggalan di alun-alun.`);
+    this.showToast(`Vonis dijatuhkan atas ${name.split(' ')[0]}`);
+    sfx.eventChime(false);
+  }
+
+  public resolveDilemma(choiceId: string) {
+    const dil = this.pendingDilemma;
+    if (!dil) return;
+    sfx.unlock();
+    this.pendingDilemma = null;
+
+    if (dil.eventKind === 'dark_execution') {
+      if (choiceId === 'execute' && dil.targetNpcId) {
+        this.executeNpcById(dil.targetNpcId);
+      } else if (choiceId === 'exile' && dil.targetNpcId) {
+        const idx = this.npcs.findIndex((n) => n.id === dil.targetNpcId && !n.isVisitor);
+        if (idx >= 0) {
+          const v = this.npcs[idx];
+          this.spawnBurst(v.x, v.y, '#5a4e68', 12, 'circle', 2.2);
+          this.npcs.splice(idx, 1);
+          if (this.selectedNpcId === v.id) this.selectedNpcId = null;
+          for (const o of this.npcs) {
+            if (o.targetNpcId === v.id) o.targetNpcId = null;
+          }
+          this.happiness = Math.max(15, this.happiness - 4);
+          this.loyalty = Math.min(100, this.loyalty + 4);
+          this.addChronicle('dark', `${v.name} diasingkan keluar perbatasan kerajaan.`);
+          this.showToast(`${v.name.split(' ')[0]} diasingkan`);
+        }
+      } else {
+        this.happiness = Math.min(100, this.happiness + 8);
+        this.piety = Math.min(100, this.piety + 6);
+        this.loyalty = Math.min(100, Math.max(10, this.loyalty + (this.government === 'authoritarian' ? -6 : 4)));
+        const target = dil.targetNpcId ? this.npcs.find((n) => n.id === dil.targetNpcId) : null;
+        if (target) {
+          target.happiness = Math.min(100, target.happiness + 20);
+          target.bubble = { text: 'Terima kasih atas pengampunan Paduka!', topic: 'royal', ttl: 5, maxTtl: 5 };
+        }
+        this.addChronicle('royal', `Pengampunan diberikan untuk ${dil.targetNpcName ?? 'terdakwa'}.`);
+        this.showToast('Terdakwa diampuni! (+8 Bahagia)');
+        sfx.eventChime(true);
+      }
+    } else if (dil.eventKind === 'dark_ritual') {
+      if (choiceId === 'harvest_dark') {
+        this.coins += 45;
+        this.resources.gold += 6;
+        this.piety = Math.max(0, this.piety - 14);
+        this.happiness = Math.max(15, this.happiness - 6);
+        this.darknessOverlay = Math.max(this.darknessOverlay, 0.7);
+        this.spawnWildMonsterFar();
+        this.addChronicle('dark', 'Ritual terlarang dibiarkan: +45 Koin, +6 Emas, namun kesucian meredup.');
+        this.showToast('+45 Koin & +6 Emas dari ritual');
+        sfx.coin();
+      } else {
+        this.piety = Math.min(100, this.piety + 14);
+        this.happiness = Math.min(100, this.happiness + 6);
+        if (this.activeEvent?.kind === 'dark_ritual') {
+          this.activeEvent.remaining = 0;
+        }
+        this.addChronicle('sacred', 'Ritual terlarang dibubarkan oleh utusan kerajaan (+14 Suci).');
+        this.showToast('Ritual dibubarkan! (+14 Suci)');
+        sfx.eventChime(true);
+      }
+    } else if (dil.eventKind === 'coup_attempt') {
+      if (choiceId === 'crush_coup') {
+        let crushed = 0;
+        for (let i = this.enemies.length - 1; i >= 0; i--) {
+          const e = this.enemies[i];
+          if (e.kind === 'rebel') {
+            this.spawnBurst(e.x, e.y, '#9e2d2d', 12, 'spark', 2.6);
+            this.enemies.splice(i, 1);
+            crushed += 1;
+          }
+        }
+        this.coins = Math.max(0, this.coins - 15);
+        this.loyalty = Math.min(100, this.loyalty + 8);
+        this.happiness = Math.max(15, this.happiness - 8);
+        this.shakeAmount = Math.max(this.shakeAmount, 5.5);
+        this.addChronicle('dark', `Kudeta ditumpas tegas (${crushed} pemberontak dihalau).`);
+        this.showToast('Kudeta berhasil ditumpas!');
+        sfx.eventChime(false);
+      } else if (choiceId === 'bribe_rebels') {
+        if (this.coins >= 35) {
+          this.coins -= 35;
+          for (const e of this.enemies) {
+            if (e.kind === 'rebel') {
+              e.fleeing = true;
+              e.bubble = { text: 'Kesepakatan diterima.', topic: 'royal', ttl: 3, maxTtl: 3 };
+            }
+          }
+          this.loyalty = Math.min(100, this.loyalty + 10);
+          this.happiness = Math.min(100, this.happiness + 4);
+          this.addChronicle('royal', 'Pemimpin pemberontak ditenangkan dengan perundingan (-35 Koin).');
+          this.showToast('Pemberontak mundur damai (-35c)');
+          sfx.coin();
+        } else {
+          this.showToast('Koin kurang! Pemberontak tetap bergerak.');
+          sfx.error();
+        }
+      } else {
+        this.government = 'democracy';
+        this.curfewActive = false;
+        this.loyalty = Math.min(100, this.loyalty + 12);
+        this.happiness = Math.min(100, this.happiness + 10);
+        for (const e of this.enemies) {
+          if (e.kind === 'rebel') e.fleeing = true;
+        }
+        this.addChronicle('royal', 'Paduka membuka jalan Demokrasi; kudeta berakhir damai.');
+        this.showToast('Beralih ke Demokrasi! (+12 Loyalitas)');
+        sfx.eventChime(true);
+      }
+    }
+    this.emitSnapshot(true);
+  }
+
+  public issueBulkCommand(
+    scope: BulkTargetScope,
+    command: BulkCommandKind,
+    customIds: string[] = [],
+    job: NpcJob = 'lumberjack',
+  ): number {
+    sfx.unlock();
+    const customSet = new Set(customIds);
+    const targets = this.npcs.filter((n) => {
+      if (n.isVisitor) return false;
+      if (scope === 'all') return true;
+      if (scope === 'workers') return n.role !== 'Penjaga' && n.role !== 'Ksatria' && n.role !== 'Petualang';
+      if (scope === 'guards') return n.role === 'Penjaga' || n.role === 'Ksatria';
+      if (scope === 'adventurers') return n.role === 'Petualang';
+      if (scope === 'poor') return getWealthTier(n.coins) === 'poor';
+      if (scope === 'normal') return getWealthTier(n.coins) === 'normal';
+      if (scope === 'rich') return getWealthTier(n.coins) === 'rich';
+      return customSet.has(n.id);
+    });
+
+    if (targets.length === 0) {
+      this.showToast('Tidak ada warga di kelompok ini');
+      sfx.error();
+      return 0;
+    }
+
+    if (command === 'pay_bonus') {
+      const totalCost = targets.length * 15;
+      if (this.coins < totalCost) {
+        this.showToast(`Butuh ${totalCost} Koin untuk bonus ${targets.length} warga`);
+        sfx.error();
+        return 0;
+      }
+      this.coins -= totalCost;
+    }
+
+    const hall = this.buildings.find((b) => b.kind === 'hall') ?? this.buildings[0];
+    const cx = (hall ? hall.tx : 0) + 0.5;
+    const cy = (hall ? hall.ty : 0) + 1.1;
+
+    targets.forEach((npc, idx) => {
+      if (command === 'gather_hall') {
+        const a = (idx / Math.max(1, targets.length)) * Math.PI * 2;
+        npc.localProtocol = 'gather';
+        npc.intent = 'group_gather';
+        npc.targetX = cx + Math.cos(a) * (1.2 + Math.min(2, targets.length * 0.08));
+        npc.targetY = cy + Math.sin(a) * 1.1;
+        npc.intentLabel = 'Titah: Berkumpul';
+        npc.actionTimer = 4.0;
+        if (idx < 3) npc.bubble = { text: 'Menuju Balai sesuai titah!', topic: 'royal', ttl: 3.2, maxTtl: 3.2 };
+      } else if (command === 'free') {
+        npc.localProtocol = 'free';
+        npc.intent = 'idle';
+        npc.actionTimer = 0.2;
+      } else if (command === 'idle') {
+        npc.localProtocol = 'idle';
+        npc.intent = 'idle';
+        npc.targetX = npc.x;
+        npc.targetY = npc.y;
+        npc.intentLabel = 'Titah: Diam';
+        npc.actionTimer = 7.0;
+      } else if (command === 'patrol') {
+        const ang = (idx / Math.max(1, targets.length)) * Math.PI * 2;
+        npc.localProtocol = 'free';
+        npc.intent = 'patrol';
+        npc.targetX = Math.cos(ang) * 7.5;
+        npc.targetY = Math.sin(ang) * 7.5;
+        npc.intentLabel = 'Titah: Patroli desa';
+        npc.actionTimer = 1.0;
+        if (idx < 2) npc.bubble = { text: 'Siap berpatroli!', topic: 'guard', ttl: 3.2, maxTtl: 3.2 };
+      } else if (command === 'hunt_monsters') {
+        const monster = this.enemies.find((e) => e.isMonster && !e.fleeing) ?? this.enemies.find((e) => !e.fleeing);
+        npc.localProtocol = 'free';
+        if (monster) {
+          npc.intent = 'chase_enemy';
+          npc.targetEnemyId = monster.id;
+          npc.targetX = monster.x;
+          npc.targetY = monster.y;
+          npc.intentLabel = `Memburu ${monster.name}`;
+          if (idx < 2) npc.bubble = { text: `Ayo buru ${monster.name}!`, topic: 'guard', ttl: 3.5, maxTtl: 3.5 };
+        } else {
+          npc.intent = 'patrol';
+          npc.targetX = (this.rng() - 0.5) * 28;
+          npc.targetY = (this.rng() - 0.5) * 28;
+          npc.intentLabel = 'Mencari monster di hutan';
+        }
+        npc.actionTimer = 0.4;
+      } else if (command === 'assign_job') {
+        npc.assignedJob = job;
+        npc.localProtocol = 'free';
+        const label = NPC_JOB_LABELS[job];
+        if (job === 'weaver' || job === 'crafter' || job === 'cook' || job === 'trader') {
+          const st =
+            job === 'trader'
+              ? this.buildings.find((b) => b.kind === 'market') ?? hall
+              : job === 'crafter'
+                ? this.buildings.find((b) => b.kind === 'smithy') ?? hall
+                : this.buildings.find((b) => b.kind === 'house') ?? hall;
+          npc.intent = 'work_station';
+          npc.targetX = (st ? st.tx : 0) + 0.5 + (this.rng() - 0.5) * 1.4;
+          npc.targetY = (st ? st.ty + 1.05 : 1.0) + (this.rng() - 0.5) * 0.6;
+          npc.intentLabel = `Bekerja: ${label}`;
+          npc.actionTimer = 3.5 + this.rng() * 1.4;
+        } else if (job === 'guard') {
+          npc.intent = 'patrol';
+          npc.intentLabel = 'Berpatroli desa';
+          npc.actionTimer = 0.5;
+        } else {
+          npc.intent = 'idle';
+          npc.actionTimer = 0.2;
+        }
+      } else if (command === 'pay_bonus') {
+        npc.coins += 15;
+        npc.happiness = Math.min(100, npc.happiness + 18);
+        npc.magicColor = '#f5d061';
+        npc.magicTimer = 2.0;
+        npc.magicLabel = 'Bonus!';
+        if (idx < 3) npc.bubble = { text: 'Terima kasih atas bonusnya!', topic: 'royal', ttl: 3.5, maxTtl: 3.5 };
+      } else if (command === 'salute_royal') {
+        const palace = this.buildings.find((b) => b.kind === 'palace') ?? hall;
+        const side = idx % 2 === 0 ? -1 : 1;
+        const row = Math.floor(idx / 2);
+        npc.localProtocol = 'free';
+        npc.intent = 'salute_line';
+        npc.targetX = (palace ? palace.tx : 0) + 0.5 + side * (1.25 + (row >= 5 ? 0.95 : 0));
+        npc.targetY = (palace ? palace.ty : 0) + 1.5 + (row % 5) * 0.85;
+        npc.facing = side === -1 ? 1 : -1;
+        npc.saluteTimer = 9.5;
+        npc.talkTimer = 0;
+        npc.intentLabel = 'Berbaris menyambut Raja';
+        if (idx < 2) npc.bubble = { text: 'Hormat kepada Paduka!', topic: 'royal', ttl: 4.0, maxTtl: 4.0 };
+      }
+    });
+
+    const cmdLabels: Record<BulkCommandKind, string> = {
+      gather_hall: 'Berkumpul di Balai',
+      free: 'Bebas beraktivitas',
+      idle: 'Diam di tempat',
+      patrol: 'Berpatroli',
+      hunt_monsters: 'Berburu monster',
+      assign_job: `Kerja: ${NPC_JOB_LABELS[job]}`,
+      pay_bonus: 'Bonus 15 Koin',
+      salute_royal: 'Baris Hormat Raja',
+    };
+    this.addChronicle('royal', `Titah massal (${targets.length} warga): ${cmdLabels[command]}.`);
+    this.showToast(`${targets.length} warga → ${cmdLabels[command]}`);
+    sfx.click();
+    this.emitSnapshot(true);
+    return targets.length;
+  }
+
+  private connectTileToMainRoad(startX: number, startY: number, roadType: RoadType): number {
+    const startKey = this.tileKey(startX, startY);
+    const queue: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
+    const parent = new Map<string, string | null>();
+    parent.set(startKey, null);
+    const visited = new Set<string>([startKey]);
+    let foundKey: string | null = null;
+    let fallbackKey: string | null = null;
+
+    const dirs = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+    ];
+
+    let steps = 0;
+    while (queue.length > 0 && steps < 140) {
+      steps += 1;
+      const cur = queue.shift()!;
+      const curKey = this.tileKey(cur.x, cur.y);
+
+      if (curKey !== startKey) {
+        const ct = this.getTile(cur.x, cur.y);
+        if (ct.road && ct.roadType === 'player') {
+          foundKey = curKey;
+          break;
+        }
+        if (!fallbackKey && ct.road && ct.roadType !== 'none') {
+          fallbackKey = curKey;
+        }
+      }
+
+      if (Math.abs(cur.x - startX) + Math.abs(cur.y - startY) > 12) continue;
+
+      for (const [dx, dy] of dirs) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        const nk = this.tileKey(nx, ny);
+        if (visited.has(nk)) continue;
+        visited.add(nk);
+        const nt = this.getTile(nx, ny);
+        if (nt.biome === 'water' || nt.biome === 'deep_water' || nt.wall) continue;
+        if (nt.buildingId && !nt.road) continue;
+        parent.set(nk, curKey);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+
+    const goal = foundKey ?? fallbackKey;
+    if (!goal) return 0;
+
+    let laid = 0;
+    let trace: string | null = parent.get(goal) ?? null;
+    while (trace && trace !== startKey) {
+      const [xs, ys] = trace.split(',');
+      const tx = Number(xs);
+      const ty = Number(ys);
+      const tile = this.getTile(tx, ty);
+      if (!tile.buildingId && !tile.road && tile.biome !== 'water' && tile.biome !== 'deep_water') {
+        tile.prop = 'none';
+        tile.road = true;
+        tile.roadType = roadType;
+        tile.torch = false;
+        this.torchKeys.delete(trace);
+        this.regrowKeys.delete(trace);
+        this.markModified(tile);
+        laid += 1;
+      }
+      trace = parent.get(trace) ?? null;
+    }
+    return laid;
+  }
+
+  private spawnWildMonsterFar() {
+    const curMonsters = this.enemies.filter((e) => e.isMonster).length;
+    if (curMonsters >= 6) return;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const angle = this.rng() * Math.PI * 2;
+      const dist = 15 + this.rng() * 11;
+      const mx = Math.cos(angle) * dist;
+      const my = Math.sin(angle) * dist;
+      const t = this.getTile(Math.floor(mx), Math.floor(my));
+      if (t.biome === 'water' || t.biome === 'deep_water' || t.buildingId) continue;
+      const tooCloseToBuilding = this.buildings.some((b) => Math.hypot(b.tx + 0.5 - mx, b.ty + 0.5 - my) < 10.5);
+      if (tooCloseToBuilding) continue;
+      this.enemies.push(createWildMonster(this.rng, mx, my));
+      return;
+    }
+  }
+
   public warmChunkSlice(cx: number, cy: number) {
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
       for (let ly = 0; ly < CHUNK_SIZE; ly++) {
@@ -906,7 +1475,548 @@ export class KingdomEngine {
     this.selectedNpcId = null;
     this.resetTransientBuffers();
     this.unloadDistantChunks(true);
+    this.triggerRoyalSalute(true);
     this.emitSnapshot(true);
+  }
+
+  public triggerRoyalSalute(silentIfEmpty = false) {
+    const residents = this.npcs.filter((n) => !n.isVisitor);
+    if (residents.length === 0) {
+      if (!silentIfEmpty) this.showToast('Belum ada warga untuk berbaris.');
+      return;
+    }
+    const palace = this.buildings.find((b) => b.kind === 'palace') ?? this.buildings.find((b) => b.kind === 'hall');
+    const centerX = (palace ? palace.tx : 0) + 0.5;
+    const baseY = (palace ? palace.ty : 0) + 1.5;
+
+    // Prioritize knights & guards in front rows, civilians behind
+    const ordered = [...residents].sort((a, b) => {
+      const rank = (r: NpcEntity['role']) => (r === 'Ksatria' ? 0 : r === 'Penjaga' ? 1 : r === 'Petualang' ? 2 : 3);
+      return rank(a.role) - rank(b.role);
+    });
+
+    ordered.forEach((npc, idx) => {
+      const side = idx % 2 === 0 ? -1 : 1;
+      const row = Math.floor(idx / 2);
+      const tx = centerX + side * (1.25 + (row >= 5 ? 0.95 : 0));
+      const ty = baseY + (row % 5) * 0.85;
+      npc.intent = 'salute_line';
+      npc.targetX = tx;
+      npc.targetY = ty;
+      npc.facing = side === -1 ? 1 : -1;
+      npc.saluteTimer = 9.5;
+      npc.talkTimer = 0;
+      npc.actionTimer = 1.0;
+      npc.intentLabel = 'Berbaris menyambut Raja';
+      if (idx < 3) {
+        npc.bubble = {
+          text: idx === 0 ? 'Hormat kepada Paduka!' : idx === 1 ? 'Barisan siap, Yang Mulia!' : 'Selamat datang, Raja kami!',
+          topic: 'royal',
+          ttl: 4.6,
+          maxTtl: 4.6,
+        };
+      }
+    });
+
+    if (!silentIfEmpty) {
+      sfx.eventChime(true);
+      this.addChronicle('royal', `${ordered.length} warga & ksatria berbaris hormat menyambut kedatangan Raja.`);
+      this.showToast('Warga berbaris hormat kepada Raja!');
+      this.emitSnapshot(true);
+    } else {
+      this.showToast('Pasukan berbaris menyambut kedatangan Raja!');
+    }
+  }
+
+  public getNpcTaxRate(): number {
+    const base = this.government === 'authoritarian' ? 0.30 : 0.14;
+    const mod = this.taxLevel === 'high' ? 0.10 : this.taxLevel === 'low' ? -0.06 : 0;
+    return Math.max(0.05, Math.min(0.48, base + mod));
+  }
+
+  private sendNpcToEnterBuilding(npc: NpcEntity, b: BuildingInstance, durationSec: number, label: string) {
+    npc.targetBuildingId = b.id;
+    npc.targetX = b.tx + 0.5;
+    npc.targetY = b.ty + 0.92;
+    npc.intent = 'enter_building';
+    npc.intentLabel = label;
+    npc.insideTimer = durationSec;
+    npc.actionTimer = 0.25;
+  }
+
+  private findShelterBuilding(npc: NpcEntity): BuildingInstance | undefined {
+    const candidates = this.buildings.filter(
+      (b) =>
+        b.kind === 'house' ||
+        b.kind === 'manor' ||
+        b.kind === 'inn' ||
+        b.kind === 'bathhouse' ||
+        b.kind === 'temple' ||
+        b.kind === 'hall' ||
+        b.kind === 'palace' ||
+        b.kind === 'barracks' ||
+        b.kind.startsWith('npc_house_'),
+    );
+    if (candidates.length === 0) return this.buildings[0];
+    return candidates.sort(
+      (a, b) => Math.hypot(a.tx - npc.x, a.ty - npc.y) - Math.hypot(b.tx - npc.x, b.ty - npc.y),
+    )[0];
+  }
+
+  private killNpc(npc: NpcEntity, attackerName: string) {
+    const idx = this.npcs.indexOf(npc);
+    if (idx < 0) return;
+    this.npcDeathCount += 1;
+    this.npcs.splice(idx, 1);
+    if (this.selectedNpcId === npc.id) this.selectedNpcId = null;
+
+    this.spawnBurst(npc.x, npc.y - 0.2, '#b82828', 16, 'circle', 3.4);
+    this.spawnBurst(npc.x, npc.y - 0.2, '#2d1e24', 10, 'square', 2.4);
+    this.spawnFloatText(npc.x, npc.y - 0.5, `${npc.name.split(' ')[0]} gugur!`, '#ff8a80');
+    this.addChronicle('death', `${npc.name} (${npc.role}) gugur diserang ${attackerName}!`);
+    this.showToast(`${npc.name.split(' ')[0]} gugur akibat ${attackerName}`);
+    this.happiness = Math.max(0, this.happiness - 6);
+    this.loyalty = Math.max(0, this.loyalty - 3);
+    sfx.error();
+
+    // Nearby NPCs grieve & remember the tragedy
+    for (const witness of this.npcs) {
+      if (Math.hypot(witness.x - npc.x, witness.y - npc.y) < 10) {
+        witness.happiness = Math.max(15, witness.happiness - 8);
+        this.pushMemory(witness, {
+          id: `mem_dead_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+          day: this.day,
+          kind: 'event',
+          summary: `Menyaksikan ${npc.name} gugur diserang ${attackerName}.`,
+          sentiment: -2,
+        });
+        if (!witness.insideBuildingId && this.rng() < 0.7) {
+          witness.bubble = { text: `Tidak! ${npc.name.split(' ')[0]} gugur!`, topic: 'mood', ttl: 4.5, maxTtl: 4.5 };
+        }
+      }
+    }
+    this.emitSnapshot(true);
+  }
+
+  private coordinateEventFormation(evt: WorldEvent) {
+    const residents = this.npcs.filter((n) => !n.isVisitor);
+    if (residents.length === 0) return;
+    const hall = this.buildings.find((b) => b.kind === 'hall') ?? this.buildings[0];
+    const market = this.buildings.find((b) => b.kind === 'market') ?? hall;
+    const palace = this.buildings.find((b) => b.kind === 'palace') ?? hall;
+    const temple = this.buildings.find((b) => b.kind === 'temple') ?? hall;
+    const farm = this.buildings.find((b) => b.kind === 'farm') ?? hall;
+    const mine = this.buildings.find((b) => b.kind === 'mine_gold' || b.kind === 'quarry') ?? market;
+    const waterB = this.buildings.find((b) => b.kind === 'fountain' || b.kind === 'bathhouse') ?? hall;
+    const cx = (hall ? hall.tx : 0) + 0.5;
+    const cy = (hall ? hall.ty : 0) + 1.15;
+
+    // Clear indoor state only when a ceremonial/public gathering calls citizens outside
+    const pullOutside = (npc: NpcEntity) => {
+      if (npc.insideBuildingId) {
+        const b = this.buildings.find((x) => x.id === npc.insideBuildingId);
+        npc.insideBuildingId = null;
+        npc.insideTimer = 0;
+        if (b) {
+          npc.x = b.tx + 0.5;
+          npc.y = b.ty + 1.05;
+        }
+      }
+    };
+
+    if (evt.kind === 'festival' || evt.kind === 'heroic_awakening') {
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        const r = 2.0 + (i % 2) * 0.65;
+        npc.intent = 'event_coord';
+        npc.targetX = cx + Math.cos(a) * r;
+        npc.targetY = cy + Math.sin(a) * (r * 0.8);
+        npc.facing = Math.cos(a) >= 0 ? -1 : 1;
+        npc.actionTimer = 6.2;
+        npc.intentLabel = evt.kind === 'festival' ? 'Menari di festival' : 'Mengelilingi pahlawan';
+        if (npc.abilities[0]) {
+          npc.magicColor = npc.abilities[0].color;
+          npc.magicTimer = 4.2;
+        }
+        if (i % 3 === 0) {
+          npc.bubble = {
+            text: evt.kind === 'festival' ? 'Hidup kerajaan kita!' : 'Pahlawan sejati telah bangkit!',
+            topic: 'event',
+            ttl: 4.2,
+            maxTtl: 4.2,
+          };
+        }
+      });
+    } else if (evt.kind === 'sacred_blessing') {
+      const tx = (temple ? temple.tx : 0) + 0.5;
+      const ty = (temple ? temple.ty : 0) + 1.5;
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const col = (i % 4) - 1.5;
+        const row = Math.floor(i / 4);
+        npc.intent = 'event_coord';
+        npc.targetX = tx + col * 0.85;
+        npc.targetY = ty + row * 0.8;
+        npc.facing = 1;
+        npc.actionTimer = 6.5;
+        npc.intentLabel = 'Berdoa bersama di Kuil';
+        npc.magicColor = '#f2c94c';
+        npc.magicTimer = 4.0;
+        if (i === 0 || npc.role === 'Pendeta') {
+          npc.bubble = { text: 'Berkah suci menaungi alun-alun.', topic: 'sacred', ttl: 4.4, maxTtl: 4.4 };
+        }
+      });
+    } else if (evt.kind === 'dark_execution') {
+      // Dramatic plaza execution crowd: guards flank the block, residents form an attentive semicircle in the alun-alun!
+      let guardIdx = 0;
+      let civIdx = 0;
+      const civTotal = Math.max(1, residents.filter((r) => r.role !== 'Penjaga' && r.role !== 'Ksatria').length);
+      residents.forEach((npc) => {
+        pullOutside(npc);
+        npc.intent = 'event_coord';
+        if (npc.role === 'Penjaga' || npc.role === 'Ksatria') {
+          const side = guardIdx % 2 === 0 ? -1 : 1;
+          npc.targetX = cx + side * (1.0 + Math.floor(guardIdx / 2) * 0.7);
+          npc.targetY = cy + 0.15;
+          npc.facing = -side;
+          npc.intentLabel = 'Mengawal pelaksanaan sidang';
+          if (guardIdx === 0) {
+            npc.bubble = { text: 'Warga, saksikan sidang alun-alun!', topic: 'royal', ttl: 4.8, maxTtl: 4.8 };
+          }
+          guardIdx += 1;
+        } else {
+          const a = Math.PI * (0.12 + (civIdx / Math.max(1, civTotal - 1)) * 0.76);
+          const r = 2.35 + (civIdx % 2) * 0.5;
+          npc.targetX = cx + Math.cos(a) * r;
+          npc.targetY = cy + Math.sin(a) * (r * 0.8);
+          npc.facing = Math.cos(a) >= 0 ? -1 : 1;
+          npc.intentLabel = 'Berkumpul menyaksikan eksekusi';
+          if (civIdx % 3 === 0) {
+            npc.bubble = { text: 'Mengerikan... sidang digelar di alun-alun!', topic: 'mood', ttl: 4.5, maxTtl: 4.5 };
+          }
+          civIdx += 1;
+        }
+        npc.actionTimer = 7.5;
+      });
+    } else if (evt.kind === 'dark_eclipse' || evt.kind === 'dark_plague' || evt.kind === 'storm') {
+      residents.forEach((npc, i) => {
+        const isDefender = npc.role === 'Penjaga' || npc.role === 'Ksatria' || npc.role === 'Petualang';
+        if (isDefender) {
+          pullOutside(npc);
+          const a = (i / residents.length) * Math.PI * 2;
+          npc.intent = 'event_coord';
+          npc.targetX = cx + Math.cos(a) * 3.4;
+          npc.targetY = cy + Math.sin(a) * 2.7;
+          npc.actionTimer = 6.0;
+          npc.intentLabel = 'Siaga menjaga warga dari bahaya';
+        } else {
+          const shelter = this.findShelterBuilding(npc);
+          if (shelter) {
+            this.sendNpcToEnterBuilding(
+              npc,
+              shelter,
+              9 + this.rng() * 5,
+              evt.kind === 'dark_plague' ? 'Berlindung dari wabah' : evt.kind === 'storm' ? 'Berteduh dari badai' : 'Masuk gedung saat gelap gulita',
+            );
+            if (i % 3 === 0) {
+              npc.bubble = {
+                text: evt.kind === 'storm' ? 'Hujan deras! Cepat masuk gedung!' : 'Cepat berlindung ke dalam!',
+                topic: 'mood',
+                ttl: 3.6,
+                maxTtl: 3.6,
+              };
+            }
+          }
+        }
+      });
+    } else if (evt.kind === 'coup_attempt' || evt.kind === 'dark_riot') {
+      const px = (palace ? palace.tx : 0) + 0.5;
+      const py = (palace ? palace.ty : 0) + 1.3;
+      residents.forEach((npc, i) => {
+        const isDefender = npc.role === 'Penjaga' || npc.role === 'Ksatria';
+        if (isDefender) {
+          pullOutside(npc);
+          npc.intent = 'event_coord';
+          npc.targetX = px + (i % 2 === 0 ? -1.45 : 1.45);
+          npc.targetY = py + 0.4 + (Math.floor(i / 2) % 2) * 0.7;
+          npc.intentLabel = 'Membentuk barisan perisai istana';
+          npc.actionTimer = 5.5;
+          if (i % 2 === 0) {
+            npc.bubble = { text: 'Lindungi takhta! Bentuk barisan!', topic: 'guard', ttl: 4.0, maxTtl: 4.0 };
+          }
+        } else {
+          const shelter = this.findShelterBuilding(npc);
+          if (shelter && i % 2 === 0) {
+            this.sendNpcToEnterBuilding(npc, shelter, 8 + this.rng() * 4, 'Mengungsi ke dalam gedung');
+          } else {
+            npc.intent = 'event_coord';
+            npc.targetX = cx + (this.rng() - 0.5) * 2.1;
+            npc.targetY = cy + (this.rng() - 0.5) * 1.4;
+            npc.intentLabel = 'Mengungsi di alun-alun';
+            npc.actionTimer = 4.8;
+          }
+        }
+      });
+    } else if (evt.kind === 'dark_ritual') {
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = cx + Math.cos(a) * 3.1;
+        npc.targetY = cy + Math.sin(a) * 2.5;
+        npc.facing = Math.cos(a) >= 0 ? -1 : 1;
+        npc.actionTimer = 6.0;
+        npc.intentLabel = 'Mengepung lingkaran ritual gelap';
+        npc.magicColor = '#9b59b6';
+        npc.magicTimer = 4.0;
+      });
+    } else if (evt.kind === 'pest_raid') {
+      residents.forEach((npc, i) => {
+        const isDefender = npc.role === 'Penjaga' || npc.role === 'Ksatria' || npc.role === 'Petualang';
+        if (isDefender) {
+          pullOutside(npc);
+          const a = (i / Math.max(1, residents.length)) * Math.PI * 2;
+          npc.intent = 'event_coord';
+          npc.targetX = cx + Math.cos(a) * 4.2;
+          npc.targetY = cy + Math.sin(a) * 3.4;
+          npc.intentLabel = 'Membentuk garis pertahanan luar';
+          npc.actionTimer = 4.5;
+        } else {
+          const shelter = this.findShelterBuilding(npc);
+          if (shelter) this.sendNpcToEnterBuilding(npc, shelter, 7 + this.rng() * 4, 'Berlindung dari serbuan');
+        }
+      });
+    } else if (evt.kind === 'caravan' || evt.kind === 'merchant_visit') {
+      const mx = (market ? market.tx : 0) + 0.5;
+      const my = (market ? market.ty : 0) + 1.15;
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = mx + Math.cos(a) * 1.85;
+        npc.targetY = my + Math.sin(a) * 1.25;
+        npc.facing = Math.cos(a) >= 0 ? -1 : 1;
+        npc.actionTimer = 5.0;
+        npc.intentLabel = 'Menyambut kafilah di Pasar';
+        if (i === 0) npc.bubble = { text: 'Kafilah tiba! Ayo cek harga pasar!', topic: 'trade', ttl: 4.0, maxTtl: 4.0 };
+      });
+    } else if (evt.kind === 'harvest') {
+      const fx = (farm ? farm.tx : 0) + 0.5;
+      const fy = (farm ? farm.ty : 0) + 1.1;
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = fx + Math.cos(a) * 1.9;
+        npc.targetY = fy + Math.sin(a) * 1.4;
+        npc.actionTimer = 5.2;
+        npc.intentLabel = 'Merayakan panen raya';
+      });
+    } else if (evt.kind === 'gold_rush') {
+      const gx = (mine ? mine.tx : 0) + 0.5;
+      const gy = (mine ? mine.ty : 0) + 1.1;
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        npc.intent = 'event_coord';
+        npc.targetX = gx + ((i % 4) - 1.5) * 0.9;
+        npc.targetY = gy + Math.floor(i / 4) * 0.85;
+        npc.actionTimer = 4.6;
+        npc.intentLabel = 'Antusias berburu emas';
+      });
+    } else if (evt.kind === 'drought') {
+      const wx = (waterB ? waterB.tx : 0) + 0.5;
+      const wy = (waterB ? waterB.ty : 0) + 1.1;
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = wx + Math.cos(a) * 1.8;
+        npc.targetY = wy + Math.sin(a) * 1.3;
+        npc.actionTimer = 5.2;
+        npc.intentLabel = 'Mengantre air saat kemarau';
+      });
+    } else if (evt.kind === 'meteor') {
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = cx + Math.cos(a) * 3.0;
+        npc.targetY = cy + Math.sin(a) * 2.2;
+        npc.actionTimer = 4.8;
+        npc.intentLabel = 'Menyaksikan hujan meteor';
+      });
+    } else if (evt.kind === 'wanderer') {
+      residents.forEach((npc, i) => {
+        pullOutside(npc);
+        const a = Math.PI * (0.15 + (i / Math.max(1, residents.length - 1)) * 0.7);
+        npc.intent = 'event_coord';
+        npc.targetX = cx + Math.cos(a) * 2.0;
+        npc.targetY = cy + Math.sin(a) * 1.4;
+        npc.actionTimer = 4.5;
+        npc.intentLabel = 'Menyambut pengembara';
+      });
+    } else if (evt.kind === 'city_barrier' && this.cityBarrier) {
+      residents.forEach((npc, i) => {
+        if (npc.id === this.cityBarrier?.casterId) return;
+        pullOutside(npc);
+        const a = (i / residents.length) * Math.PI * 2;
+        npc.intent = 'event_coord';
+        npc.targetX = this.cityBarrier!.centerX + Math.cos(a) * 2.8;
+        npc.targetY = this.cityBarrier!.centerY + Math.sin(a) * 2.2;
+        npc.actionTimer = 5.2;
+        npc.intentLabel = 'Bersorak di dalam Perisai Kota';
+      });
+    }
+  }
+
+  private spawnSpellBolt(x: number, y: number, tx: number, ty: number, pattern: MagicPattern) {
+    const dx = tx - x;
+    const dy = ty - y;
+    const d = Math.max(0.2, Math.hypot(dx, dy));
+    const speed = 7.2;
+    const bolt = this.spellBoltPool.pop() ?? {
+      x: 0, y: 0, vx: 0, vy: 0, color: '#ffffff', secondaryColor: '#ffffff',
+      style: 'orb', life: 0, maxLife: 0.4, size: 1, angle: 0,
+    };
+    bolt.x = x;
+    bolt.y = y - 0.35;
+    bolt.vx = (dx / d) * speed;
+    bolt.vy = (dy / d) * speed;
+    bolt.color = pattern.primaryColor;
+    bolt.secondaryColor = pattern.secondaryColor;
+    bolt.style = pattern.projectileStyle;
+    bolt.maxLife = Math.min(0.65, Math.max(0.22, d / speed + 0.08));
+    bolt.life = bolt.maxLife;
+    bolt.size = 1.0 + (pattern.rings * 0.15);
+    bolt.angle = Math.atan2(dy, dx);
+    this.spellBolts.push(bolt);
+  }
+
+  private checkNpcTitlePromotion(npc: NpcEntity) {
+    if (npc.isVisitor) return;
+    const computed = computeNpcTitle(npc);
+    if (!computed) return;
+    const tierOrder = { none: 0, notable: 1, hero: 2, legend: 3 };
+    const curOrder = tierOrder[npc.titleTier ?? 'none'];
+    const nextOrder = tierOrder[computed.tier];
+    if (nextOrder > curOrder || (nextOrder === curOrder && npc.title !== computed.title)) {
+      npc.title = computed.title;
+      npc.titleTier = computed.tier;
+      npc.titleColor = computed.color;
+      this.spawnBurst(npc.x, npc.y - 0.25, computed.color, 14, 'spark', 3.1);
+      this.spawnFloatText(npc.x, npc.y - 0.55, `Gelar: ${computed.title}!`, computed.color);
+      npc.bubble = {
+        text: `Aku meraih gelar ${computed.title}!`,
+        topic: 'royal',
+        ttl: 4.8,
+        maxTtl: 4.8,
+      };
+      this.addChronicle('hero', `${npc.name} dianugerahi gelar ${computed.title}!`);
+      if (computed.tier === 'hero' || computed.tier === 'legend') {
+        this.showToast(`${npc.name.split(' ')[0]} → ${computed.title}!`);
+        sfx.eventChime(true);
+      }
+    }
+  }
+
+  public castGrandCityBarrier(casterId?: string) {
+    sfx.unlock();
+    const residents = this.npcs.filter((n) => !n.isVisitor);
+    if (residents.length === 0) {
+      this.showToast('Belum ada warga untuk merapal sihir.');
+      return;
+    }
+    const caster =
+      (casterId ? residents.find((n) => n.id === casterId) : null)
+      ?? residents.find((n) => n.role === 'Pendeta')
+      ?? residents.find((n) => n.role === 'Petualang')
+      ?? residents[0];
+
+    const hall = this.buildings.find((b) => b.kind === 'hall') ?? this.buildings[0];
+    const cx = (hall ? hall.tx : 0) + 0.5;
+    const cy = (hall ? hall.ty : 0) + 0.5;
+
+    // Cover EVERY building including Palace + margin
+    let maxDist = 11.5;
+    for (const b of this.buildings) {
+      const d = Math.hypot(b.tx + 0.5 - cx, b.ty + 0.5 - cy) + 4.5;
+      if (d > maxDist) maxDist = d;
+    }
+    maxDist = Math.min(18, maxDist);
+
+    const pat = caster.magicPattern ?? generateMagicPattern(this.rng, '#48cae4', caster.role);
+    const duration = 34;
+    this.cityBarrier = {
+      casterId: caster.id,
+      casterName: caster.name,
+      centerX: cx,
+      centerY: cy,
+      radius: 1.5,
+      maxRadius: maxDist,
+      color: pat.primaryColor || '#48cae4',
+      secondaryColor: '#fff3a8',
+      patternStyle: pat.style,
+      sides: pat.sides,
+      remaining: duration,
+      duration,
+    };
+
+    caster.intent = 'cast_grand_magic';
+    caster.targetX = cx;
+    caster.targetY = cy + 0.4;
+    caster.magicColor = pat.primaryColor;
+    caster.magicTimer = 8.0;
+    caster.magicLabel = 'Perisai Agung Kota!';
+    caster.actionTimer = 6.0;
+    caster.intentLabel = 'Merapal Sihir Agung Kota';
+    caster.stats = caster.stats ?? createEmptyNpcStats();
+    caster.stats.spellsCast += 2;
+    caster.stats.prayersDone += 1;
+    caster.bubble = {
+      text: 'Perisai Agung, lindungi seluruh kota!',
+      topic: 'sacred',
+      ttl: 5.8,
+      maxTtl: 5.8,
+    };
+
+    // Buff EVERY resident inside the city & soften dark effects
+    for (const npc of residents) {
+      npc.buffTimer = duration;
+      npc.energy = 100;
+      npc.happiness = Math.min(100, npc.happiness + 14);
+      npc.magicColor = npc.abilities[0]?.color ?? pat.primaryColor;
+      npc.magicTimer = 4.5;
+      if (npc.id !== caster.id && this.rng() < 0.55) {
+        npc.bubble = { text: 'Cahaya perisai melindungiku! Buff aktif!', topic: 'sacred', ttl: 4.4, maxTtl: 4.4 };
+      }
+    }
+
+    // Immediately repel any monster or rebel currently inside the dome
+    for (const e of this.enemies) {
+      const dx = e.x - cx;
+      const dy = e.y - cy;
+      const d = Math.hypot(dx, dy);
+      if (d < maxDist + 0.8) {
+        const ang = Math.atan2(dy || 0.1, dx || 1);
+        e.x = cx + Math.cos(ang) * (maxDist + 1.2);
+        e.y = cy + Math.sin(ang) * (maxDist + 1.2);
+        e.fleeing = !e.isMonster;
+        e.bubble = { text: 'Terpental perisai sihir!', topic: 'mood', ttl: 2.8, maxTtl: 2.8 };
+        this.spawnBurst(e.x, e.y, pat.primaryColor, 10, 'spark', 3.0);
+      }
+    }
+
+    this.loyalty = Math.min(100, this.loyalty + 8);
+    this.piety = Math.min(100, this.piety + 10);
+    this.happiness = Math.min(100, this.happiness + 10);
+    this.shakeAmount = Math.max(this.shakeAmount, 4.0);
+    this.spawnBurst(cx, cy, '#ffe999', 26, 'spark', 4.5);
+    this.spawnBurst(cx, cy, pat.primaryColor, 24, 'circle', 4.2);
+    this.checkNpcTitlePromotion(caster);
+    this.addChronicle('hero', `${caster.name} merapal Sihir Agung Pelindung Kota! Monster tertolak & warga mendapat buff.`);
+    this.showToast(`Perisai Agung aktif oleh ${caster.name.split(' ')[0]}!`);
+    sfx.eventChime(true);
   }
 
   public handlePalaceClick(roomX: number, roomY: number): boolean {
@@ -1245,6 +2355,17 @@ export class KingdomEngine {
               other.mergedWithId = undefined;
               other.mergedKind = undefined;
               other.isCombined = false;
+            }
+          }
+          // Safely eject any NPCs currently inside the demolished building
+          for (const npc of this.npcs) {
+            if (npc.insideBuildingId === b.id) {
+              npc.insideBuildingId = null;
+              npc.insideTimer = 0;
+              npc.x = tx + 0.5;
+              npc.y = ty + 1.05;
+              npc.intent = 'idle';
+              npc.bubble = { text: 'Bangunannya dibongkar!', topic: 'mood', ttl: 3.0, maxTtl: 3.0 };
             }
           }
           this.buildings.splice(bIdx, 1);
@@ -1710,13 +2831,26 @@ export class KingdomEngine {
     item.price = +(item.price * 0.45 + clamped * 0.55).toFixed(1);
   }
 
-  public triggerRandomEvent() {
+  public triggerDarkEvent(kind?: EventKind) {
+    const darkKinds: EventKind[] = [
+      'dark_eclipse',
+      'dark_execution',
+      'dark_plague',
+      'dark_riot',
+      'dark_ritual',
+      'coup_attempt',
+    ];
+    const picked = kind ?? darkKinds[Math.floor(this.rng() * darkKinds.length)];
+    this.triggerRandomEvent(picked);
+  }
+
+  public triggerRandomEvent(forcedKind?: EventKind) {
     sfx.unlock();
     if (this.activeEvent?.affectedResource) {
       this.market[this.activeEvent.affectedResource].eventMultiplier = 1;
     }
 
-    const evt = generateProceduralEvent(this.rng, this.day, this.market, this.loyalty);
+    const evt = generateProceduralEvent(this.rng, this.day, this.market, this.loyalty, this.government, forcedKind);
     this.activeEvent = evt;
     this.nextEventIn = 90 + this.rng() * 35;
 
@@ -1727,15 +2861,92 @@ export class KingdomEngine {
       this.recalcPrice(m);
     }
 
-    if (evt.kind === 'sacred_blessing') {
+    if (evt.kind === 'heroic_awakening') {
+      const residents = this.npcs.filter((n) => !n.isVisitor);
+      const chosen = residents.length > 0 ? residents[Math.floor(this.rng() * residents.length)] : null;
+      if (chosen) {
+        chosen.stats = chosen.stats ?? createEmptyNpcStats();
+        chosen.stats.monstersSlain += 3;
+        chosen.magicColor = '#f5c242';
+        chosen.magicTimer = 6.5;
+        chosen.buffTimer = 36;
+        this.checkNpcTitlePromotion(chosen);
+      }
+      this.happiness = Math.min(100, this.happiness + 12);
+      this.loyalty = Math.min(100, this.loyalty + 10);
+      this.coins += 25;
+      this.coordinateEventFormation(evt);
+    } else if (evt.kind === 'city_barrier') {
+      this.castGrandCityBarrier();
+      this.emitSnapshot(true);
+      return;
+    } else if (evt.kind === 'sacred_blessing') {
       this.loyalty = Math.min(100, this.loyalty + 10);
       this.piety = Math.min(100, this.piety + 12);
       this.happiness = Math.min(100, this.happiness + 8);
       this.resources.food += 10;
     } else if (evt.kind === 'coup_attempt') {
       this.loyalty = Math.max(15, this.loyalty - 8);
+      this.shakeAmount = Math.max(this.shakeAmount, 4.5);
       this.spawnLowThreatEnemyOutskirt('rebel');
       this.spawnLowThreatEnemyOutskirt('rebel');
+      this.pendingDilemma = {
+        id: `dil_${evt.id}`,
+        eventKind: 'coup_attempt',
+        title: 'Kudeta di Gerbang Istana!',
+        description: 'Pemberontak bersenjata berkumpul menuntut perubahan kepemimpinan. Apa titah Paduka?',
+        choices: [
+          { id: 'crush_coup', label: 'Tumpas Tegas (-15c)', hint: '+8 Loyal, -8 Bahagia', tone: 'dark' },
+          { id: 'bribe_rebels', label: 'Damai & Bayar (-35c)', hint: '+10 Loyal, +4 Bahagia', tone: 'gold' },
+          { id: 'switch_democracy', label: 'Buka Demokrasi', hint: '+12 Loyal, +10 Bahagia', tone: 'wood' },
+        ],
+      };
+    } else if (evt.kind === 'dark_eclipse') {
+      this.happiness = Math.max(15, this.happiness - 6);
+      this.darknessOverlay = Math.max(this.darknessOverlay, 0.72);
+      this.spawnWildMonsterFar();
+    } else if (evt.kind === 'dark_execution') {
+      const candidates = this.npcs.filter((n) => !n.isVisitor);
+      const accused = candidates.length > 1 ? candidates[Math.floor(this.rng() * candidates.length)] : null;
+      if (accused) {
+        this.pendingDilemma = {
+          id: `dil_${evt.id}`,
+          eventKind: 'dark_execution',
+          title: `Sidang Kelam: ${accused.name}`,
+          description: `${accused.name} (${accused.role}) dituduh menyebarkan hasutan rahasia terhadap takhta. Tentukan vonis Paduka.`,
+          targetNpcId: accused.id,
+          targetNpcName: accused.name,
+          choices: [
+            { id: 'execute', label: 'Eksekusi Pemenggalan', hint: 'Otoriter +6 Loyal · Rakyat takut', tone: 'dark' },
+            { id: 'exile', label: 'Asingkan Keluar Desa', hint: '+4 Loyal, -4 Bahagia', tone: 'wood' },
+            { id: 'pardon', label: 'Ampuni di Alun-alun', hint: '+8 Bahagia, +6 Suci', tone: 'gold' },
+          ],
+        };
+      } else {
+        this.showToast('Tidak cukup warga untuk sidang pemenggalan.');
+      }
+    } else if (evt.kind === 'dark_plague') {
+      const priests = this.npcs.filter((n) => n.role === 'Pendeta').length;
+      const loss = Math.max(2, 8 - priests * 2);
+      this.resources.food = Math.max(0, this.resources.food - loss);
+      this.happiness = Math.max(15, this.happiness - Math.max(3, 8 - priests * 2));
+    } else if (evt.kind === 'dark_riot') {
+      this.loyalty = Math.max(10, this.loyalty - 7);
+      this.happiness = Math.max(15, this.happiness - 6);
+      this.spawnLowThreatEnemyOutskirt('rebel');
+      this.spawnLowThreatEnemyOutskirt('rebel');
+    } else if (evt.kind === 'dark_ritual') {
+      this.darknessOverlay = Math.max(this.darknessOverlay, 0.45);
+      this.pendingDilemma = {
+        id: `dil_${evt.id}`,
+        eventKind: 'dark_ritual',
+        title: 'Ritual Terlarang Ditemukan!',
+        description: 'Lingkaran sihir kelam memancarkan energi emas di luar perbatasan. Apa keputusan Paduka?',
+        choices: [
+          { id: 'harvest_dark', label: 'Biarkan Demi Harta', hint: '+45c, +6 Emas, -14 Suci', tone: 'dark' },
+          { id: 'banish_ritual', label: 'Bubarkan & Sucikan', hint: '+14 Suci, +6 Bahagia', tone: 'gold' },
+        ],
+      };
     } else if (evt.kind === 'meteor') {
       for (let i = 0; i < 6; i++) {
         const angle = this.rng() * Math.PI * 2;
@@ -1785,6 +2996,7 @@ export class KingdomEngine {
       }
     }
 
+    const isDarkEvt = Boolean(evt.isDark);
     for (const npc of this.npcs) {
       this.pushMemory(npc, {
         id: `mem_evt_${evt.id}_${npc.id}`,
@@ -1792,16 +3004,21 @@ export class KingdomEngine {
         kind: 'event',
         subjectName: evt.title,
         summary: `Menyaksikan ${evt.title}.`,
-        sentiment: evt.kind === 'storm' || evt.kind === 'drought' || evt.kind === 'coup_attempt' ? -1 : 1,
+        sentiment: isDarkEvt || evt.kind === 'storm' || evt.kind === 'drought' ? -2 : 1,
       });
-      if (this.rng() < 0.52) {
+      if (this.rng() < 0.58) {
         npc.bubble = {
           text:
             evt.kind === 'storm' ? 'Hujan deras! Hati-hati.'
               : evt.kind === 'festival' ? 'Ayo berkumpul merayakan!'
                 : evt.kind === 'coup_attempt' ? 'Ksatria! Ada pemberontak!'
-                  : evt.kind === 'sacred_blessing' ? 'Berkah suci telah tiba!'
-                    : `Ada ${evt.title}!`,
+                  : evt.kind === 'dark_eclipse' ? 'Langit gelap gulita! Nyalakan obor!'
+                    : evt.kind === 'dark_execution' ? 'Suasana alun-alun begitu mencekam...'
+                      : evt.kind === 'dark_plague' ? 'Kabut bayangan melemahkan warga!'
+                        : evt.kind === 'dark_riot' ? 'Waspada kerusuhan di pinggiran!'
+                          : evt.kind === 'dark_ritual' ? 'Ada aura sihir gelap di luar!'
+                            : evt.kind === 'sacred_blessing' ? 'Berkah suci telah tiba!'
+                              : `Ada ${evt.title}!`,
           topic: evt.kind === 'sacred_blessing' ? 'sacred' : 'event',
           ttl: 5,
           maxTtl: 5,
@@ -1809,10 +3026,12 @@ export class KingdomEngine {
       }
     }
 
-    const positive = evt.kind !== 'storm' && evt.kind !== 'drought' && evt.kind !== 'pest_raid' && evt.kind !== 'coup_attempt';
+    this.coordinateEventFormation(evt);
+
+    const positive = !isDarkEvt && evt.kind !== 'storm' && evt.kind !== 'drought' && evt.kind !== 'pest_raid';
     sfx.eventChime(positive);
     this.addChronicle(
-      evt.kind === 'sacred_blessing' ? 'sacred' : evt.kind === 'coup_attempt' ? 'royal' : 'event',
+      isDarkEvt ? 'dark' : evt.kind === 'heroic_awakening' ? 'hero' : evt.kind === 'sacred_blessing' ? 'sacred' : 'event',
       `${evt.title}: ${evt.description}`,
     );
     this.showToast(evt.title);
@@ -1820,7 +3039,8 @@ export class KingdomEngine {
   }
 
   private spawnLowThreatEnemyOutskirt(forcedKind?: EnemyEntity['kind']) {
-    if (this.enemies.length >= 4) return;
+    const nonMonsters = this.enemies.filter((e) => !e.isMonster).length;
+    if (nonMonsters >= 4) return;
     const angle = this.rng() * Math.PI * 2;
     const dist = 8 + this.rng() * 5;
     const ex = Math.cos(angle) * dist;
@@ -1970,11 +3190,53 @@ export class KingdomEngine {
         this.spawnVisitingMerchant();
       }
 
+      // Smooth darkness overlay for Dark Eclipse / Ritual / Execution (softened by City Barrier!)
+      const rawTargetDark =
+        this.activeEvent?.kind === 'dark_eclipse'
+          ? 0.92
+          : this.activeEvent?.kind === 'dark_ritual'
+            ? 0.52
+            : 0;
+      const targetDark = this.cityBarrier ? rawTargetDark * 0.35 : rawTargetDark;
+      this.darknessOverlay += (targetDark - this.darknessOverlay) * Math.min(1, clamped * 1.4);
+      if (Math.abs(this.darknessOverlay) < 0.005) this.darknessOverlay = 0;
+
+      // Update Grand City Magic Barrier expansion & expiry
+      if (this.cityBarrier) {
+        this.cityBarrier.radius += (this.cityBarrier.maxRadius - this.cityBarrier.radius) * Math.min(1, clamped * 3.0);
+        this.cityBarrier.remaining -= dt;
+        if (this.cityBarrier.remaining <= 0) {
+          this.addChronicle('hero', `Perisai Agung milik ${this.cityBarrier.casterName.split(' ')[0]} meredup perlahan.`);
+          this.cityBarrier = null;
+        }
+      }
+
       // Periodic very-low-threat enemy on outskirts (gentle pace)
       this.enemySpawnTimer -= dt;
       if (this.enemySpawnTimer <= 0) {
         this.enemySpawnTimer = 85 + this.rng() * 45;
         this.spawnLowThreatEnemyOutskirt();
+      }
+
+      // Periodic wilderness monster far from village so Adventurers always have targets
+      this.monsterSpawnTimer -= dt;
+      if (this.monsterSpawnTimer <= 0) {
+        this.monsterSpawnTimer = 28 + this.rng() * 18;
+        this.spawnWildMonsterFar();
+      }
+    }
+
+    // Update pooled procedural magic bolts
+    for (let i = this.spellBolts.length - 1; i >= 0; i--) {
+      const sb = this.spellBolts[i];
+      sb.life -= clamped;
+      sb.x += sb.vx * clamped;
+      sb.y += sb.vy * clamped;
+      if (sb.life <= 0) {
+        const lastIdx = this.spellBolts.length - 1;
+        this.spellBolts[i] = this.spellBolts[lastIdx];
+        this.spellBolts.pop();
+        if (this.spellBoltPool.length < 48) this.spellBoltPool.push(sb);
       }
     }
 
@@ -1989,12 +3251,14 @@ export class KingdomEngine {
       this.passiveTickTimer = 0;
       let loyaltyDrift = 0;
       let pietyDrift = 0;
+      const coinMult = this.government === 'authoritarian' ? 1.35 : 0.85;
       for (const b of this.buildings) {
         const bp = this.blueprints[b.kind];
         if (bp.coinRate) {
-          this.coins += bp.coinRate;
+          const gained = Math.max(1, Math.round(bp.coinRate * coinMult));
+          this.coins += gained;
           if (this.viewMode === 'world') {
-            this.spawnFloatText(b.tx + 0.5, b.ty - 0.1, `+${bp.coinRate} Koin`, '#ffe38a');
+            this.spawnFloatText(b.tx + 0.5, b.ty - 0.1, `+${gained} Koin`, '#ffe38a');
           }
         }
         if (bp.loyaltyBonus) loyaltyDrift += bp.loyaltyBonus * 0.04;
@@ -2013,6 +3277,29 @@ export class KingdomEngine {
           }
         }
       }
+
+      // Tax & regime effects
+      const villagers = Math.max(1, this.npcs.filter((n) => !n.isVisitor).length);
+      const taxPerCitizen = this.taxLevel === 'high' ? 1.8 : this.taxLevel === 'normal' ? 0.9 : 0.35;
+      const taxBonus = Math.round(villagers * taxPerCitizen * (this.government === 'authoritarian' ? 1.4 : 0.9));
+      if (taxBonus > 0) this.coins += taxBonus;
+
+      if (this.government === 'authoritarian') {
+        if (this.taxLevel === 'high') this.happiness = Math.max(12, this.happiness - 1.2);
+        if (this.curfewActive) this.happiness = Math.max(12, this.happiness - 0.5);
+        if (this.happiness < 55) this.loyalty = Math.max(10, this.loyalty - 0.8);
+      } else {
+        this.happiness = Math.min(100, this.happiness + (this.taxLevel === 'low' ? 1.2 : 0.45));
+        if (this.taxLevel === 'high') this.happiness = Math.max(18, this.happiness - 0.8);
+      }
+
+      // Active dark plague gentle pressure (mitigated by priests)
+      if (this.activeEvent?.kind === 'dark_plague') {
+        const priests = this.npcs.filter((n) => n.role === 'Pendeta').length;
+        if (this.resources.food > 0 && priests < 2) this.resources.food -= 1;
+        if (priests < 2) this.happiness = Math.max(15, this.happiness - 0.7);
+      }
+
       if (loyaltyDrift > 0) this.loyalty = Math.min(100, this.loyalty + loyaltyDrift);
       if (pietyDrift > 0) this.piety = Math.min(100, this.piety + pietyDrift);
       // Very gentle drift down if no palace/temple/barracks exists
@@ -2103,10 +3390,107 @@ export class KingdomEngine {
         const ang = Math.atan2(e.y, e.x);
         e.x += Math.cos(ang) * e.speed * 1.9 * dt;
         e.y += Math.sin(ang) * e.speed * 1.9 * dt;
-        if (Math.hypot(e.x, e.y) > 16) {
+        if (Math.hypot(e.x, e.y) > (e.isMonster ? 28 : 16)) {
           this.enemies.splice(i, 1);
         }
         continue;
+      }
+
+      // Grand City Magic Barrier: NO monster or hostile unit can cross inside!
+      if (this.cityBarrier) {
+        const bdx = e.x - this.cityBarrier.centerX;
+        const bdy = e.y - this.cityBarrier.centerY;
+        const bdist = Math.hypot(bdx, bdy);
+        if (bdist < this.cityBarrier.radius + 0.5) {
+          const ang = Math.atan2(bdy || 0.1, bdx || 1);
+          e.x = this.cityBarrier.centerX + Math.cos(ang) * (this.cityBarrier.radius + 0.95);
+          e.y = this.cityBarrier.centerY + Math.sin(ang) * (this.cityBarrier.radius + 0.95);
+          e.targetX = this.cityBarrier.centerX + Math.cos(ang) * (this.cityBarrier.radius + 6.0);
+          e.targetY = this.cityBarrier.centerY + Math.sin(ang) * (this.cityBarrier.radius + 6.0);
+          if (!e.bubble) {
+            e.bubble = { text: 'Perisai sihir menghalangi!', topic: 'mood', ttl: 2.2, maxTtl: 2.2 };
+          }
+          this.spawnBurst(e.x, e.y, this.cityBarrier.color, 5, 'spark', 2.2);
+          continue;
+        }
+      }
+
+      // Monster attacks nearby outdoor NPCs when aggressive (night/eclipse/raid/close contact)!
+      const nightOrDark = this.dayTime < 0.2 || this.dayTime > 0.82 || this.darknessOverlay > 0.25 || this.activeEvent?.kind === 'pest_raid' || this.activeEvent?.isDark;
+      const aggroRange = e.kind === 'golem' || e.kind === 'wraith' ? (nightOrDark ? 7.5 : 5.4) : nightOrDark ? 5.8 : 4.2;
+      const victim = this.npcs.find(
+        (n) => !n.insideBuildingId && !n.isVisitor && Math.hypot(n.x - e.x, n.y - e.y) < aggroRange,
+      );
+      if (victim) {
+        const vDist = Math.hypot(victim.x - e.x, victim.y - e.y);
+        e.targetX = victim.x;
+        e.targetY = victim.y;
+        if (vDist > 0.95) {
+          e.x += ((victim.x - e.x) / vDist) * e.speed * 1.15 * dt;
+          e.y += ((victim.y - e.y) / vDist) * e.speed * 1.15 * dt;
+        }
+        if (vDist < 1.2 && e.actionCooldown <= 0) {
+          const dmg = e.kind === 'golem' ? 4 : e.kind === 'wraith' ? 3 : e.kind === 'wolf' || e.kind === 'goblin' ? 2 : 1;
+          victim.maxHp = victim.maxHp ?? getRoleMaxHp(victim.role);
+          victim.hp = (victim.hp ?? victim.maxHp) - dmg;
+          victim.hitFlash = 1;
+          victim.squash = 0.45;
+          victim.attackedCooldown = 2.5;
+          e.squash = 0.35;
+          e.actionCooldown = 1.65;
+          this.spawnBurst(victim.x, victim.y - 0.2, '#d43f3a', 7, 'circle', 2.4);
+          this.spawnFloatText(victim.x, victim.y - 0.45, `-${dmg} HP`, '#ff8080');
+          if (victim.hp <= 0) {
+            this.killNpc(victim, e.name);
+          } else {
+            const isFighter = victim.role === 'Penjaga' || victim.role === 'Ksatria' || victim.role === 'Petualang';
+            if (isFighter) {
+              victim.intent = 'chase_enemy';
+              victim.targetEnemyId = e.id;
+              victim.bubble = { text: 'Bertahan! Monster kuat menyerang!', topic: 'guard', ttl: 2.8, maxTtl: 2.8 };
+            } else {
+              const shelter = this.findShelterBuilding(victim);
+              if (shelter) {
+                this.sendNpcToEnterBuilding(victim, shelter, 8 + this.rng() * 4, 'Lari berlindung dari monster');
+              } else {
+                const fAng = Math.atan2(victim.y - e.y, victim.x - e.x);
+                victim.intent = 'flee_monster';
+                victim.targetX = victim.x + Math.cos(fAng) * 5;
+                victim.targetY = victim.y + Math.sin(fAng) * 5;
+                victim.actionTimer = 3.0;
+              }
+              victim.bubble = { text: 'Tolong! Monster menyerangku!', topic: 'mood', ttl: 3.2, maxTtl: 3.2 };
+            }
+          }
+        }
+        continue;
+      }
+
+      // Wilderness monsters normally stay OUTSIDE the village when peaceful!
+      if (e.isMonster && !nightOrDark) {
+        const distFromCenter = Math.hypot(e.x, e.y);
+        let nearestBldgDist = distFromCenter;
+        let repelX = e.x;
+        let repelY = e.y;
+        for (const b of this.buildings) {
+          const d = Math.hypot(e.x - (b.tx + 0.5), e.y - (b.ty + 0.5));
+          if (d < nearestBldgDist) {
+            nearestBldgDist = d;
+            repelX = e.x - (b.tx + 0.5);
+            repelY = e.y - (b.ty + 0.5);
+          }
+        }
+        if (nearestBldgDist < 10.2 || distFromCenter < 11.2) {
+          const ang = Math.atan2(repelY || e.y || 0.1, repelX || e.x || 1);
+          e.targetX = e.x + Math.cos(ang) * 7.5;
+          e.targetY = e.y + Math.sin(ang) * 7.5;
+          e.x += Math.cos(ang) * e.speed * 1.35 * dt;
+          e.y += Math.sin(ang) * e.speed * 1.35 * dt;
+          if (this.rng() < dt * 0.25 && !e.bubble) {
+            e.bubble = { text: 'Grr... menjauh dari desa!', topic: 'mood', ttl: 2.2, maxTtl: 2.2 };
+          }
+          continue;
+        }
       }
 
       const dx = e.targetX - e.x;
@@ -2116,24 +3500,32 @@ export class KingdomEngine {
         e.x += (dx / dist) * e.speed * dt;
         e.y += (dy / dist) * e.speed * dt;
       } else if (e.actionCooldown <= 0) {
-        // Gentle mischievous wander near outskirts (very low threat!)
-        const farm = this.buildings.find((b) => b.kind === 'farm');
-        if (farm && this.rng() < 0.35 && Math.hypot(e.x - farm.tx, e.y - farm.ty) > 1.8) {
-          e.targetX = farm.tx + 0.5;
-          e.targetY = farm.ty + 0.8;
-        } else {
-          const a = this.rng() * Math.PI * 2;
-          const r = 3.5 + this.rng() * 5.5;
+        if (e.isMonster) {
+          // Roam peacefully in the outer wilderness ring (14–25 tiles)
+          const a = Math.atan2(e.y, e.x) + (this.rng() - 0.5) * 1.7;
+          const r = 15 + this.rng() * 10;
           e.targetX = Math.cos(a) * r;
           e.targetY = Math.sin(a) * r;
+        } else {
+          // Gentle mischievous wander near outskirts (very low threat!)
+          const farm = this.buildings.find((b) => b.kind === 'farm');
+          if (farm && this.rng() < 0.35 && Math.hypot(e.x - farm.tx, e.y - farm.ty) > 1.8) {
+            e.targetX = farm.tx + 0.5;
+            e.targetY = farm.ty + 0.8;
+          } else {
+            const a = this.rng() * Math.PI * 2;
+            const r = 3.5 + this.rng() * 5.5;
+            e.targetX = Math.cos(a) * r;
+            e.targetY = Math.sin(a) * r;
+          }
+          // Very minor mischief: occasionally nibble 1 food
+          if (farm && Math.hypot(e.x - farm.tx, e.y - farm.ty) < 1.3 && this.resources.food > 5) {
+            this.resources.food -= 1;
+            e.bubble = { text: 'Nom nom... 1 pangan!', topic: 'mood', ttl: 2.8, maxTtl: 2.8 };
+            e.fleeing = true;
+          }
         }
-        // Very minor mischief: occasionally nibble 1 food
-        if (farm && Math.hypot(e.x - farm.tx, e.y - farm.ty) < 1.3 && this.resources.food > 5) {
-          this.resources.food -= 1;
-          e.bubble = { text: 'Nom nom... 1 pangan!', topic: 'mood', ttl: 2.8, maxTtl: 2.8 };
-          e.fleeing = true;
-        }
-        e.actionCooldown = 3.5 + this.rng() * 3;
+        e.actionCooldown = 3.2 + this.rng() * 2.8;
       }
     }
   }
@@ -2178,6 +3570,19 @@ export class KingdomEngine {
     if (npc.magicTimer && npc.magicTimer > 0) {
       npc.magicTimer = Math.max(0, npc.magicTimer - dt);
     }
+    if (npc.talkTimer && npc.talkTimer > 0) {
+      npc.talkTimer = Math.max(0, npc.talkTimer - dt);
+    }
+    if (npc.buffTimer && npc.buffTimer > 0) {
+      npc.buffTimer = Math.max(0, npc.buffTimer - dt);
+    }
+    if (npc.saluteTimer && npc.saluteTimer > 0) {
+      npc.saluteTimer = Math.max(0, npc.saluteTimer - dt);
+      if (npc.saluteTimer <= 0 && npc.intent === 'salute_line') {
+        npc.intent = 'idle';
+        npc.actionTimer = 0.4;
+      }
+    }
 
     // Visiting merchant countdown
     if (npc.isVisitor && npc.visitTimer !== undefined) {
@@ -2192,44 +3597,68 @@ export class KingdomEngine {
       }
     }
 
-    // Leave wealth-tiered NPC road occasionally when walking!
-    const currentTile = this.getTile(Math.floor(npc.x), Math.floor(npc.y));
-    if (
-      !npc.isVisitor &&
-      Math.hypot(npc.targetX - npc.x, npc.targetY - npc.y) > 0.3 &&
-      !currentTile.road &&
-      !currentTile.buildingId &&
-      !currentTile.wall &&
-      currentTile.prop === 'none' &&
-      currentTile.biome !== 'water' &&
-      currentTile.biome !== 'deep_water' &&
-      Math.hypot(npc.x, npc.y) < 7.8 &&
-      this.rng() < dt * 0.14
-    ) {
-      const tier = getWealthTier(npc.coins);
-      const rType: RoadType = tier === 'rich' ? 'npc_rich' : tier === 'normal' ? 'npc_normal' : 'npc_poor';
-      currentTile.road = true;
-      currentTile.roadType = rType;
-      this.markModified(currentTile);
+    if (npc.attackedCooldown && npc.attackedCooldown > 0) {
+      npc.attackedCooldown = Math.max(0, npc.attackedCooldown - dt);
     }
+
+    // NPC resting / praying / sheltering INSIDE a building!
+    if (npc.insideBuildingId) {
+      npc.insideTimer = (npc.insideTimer ?? 0) - dt;
+      npc.energy = Math.min(100, npc.energy + dt * 11);
+      npc.maxHp = npc.maxHp ?? getRoleMaxHp(npc.role);
+      npc.hp = Math.min(npc.maxHp, (npc.hp ?? npc.maxHp) + dt * 1.2);
+      if (npc.insideTimer <= 0) {
+        const b = this.buildings.find((x) => x.id === npc.insideBuildingId);
+        npc.insideBuildingId = null;
+        npc.insideTimer = 0;
+        if (b) {
+          npc.x = b.tx + 0.5 + (this.rng() - 0.5) * 0.4;
+          npc.y = b.ty + 1.08;
+          npc.targetX = npc.x;
+          npc.targetY = npc.y + 0.35;
+          npc.bubble = {
+            text: `Keluar dari ${b.name}, segar kembali!`,
+            topic: 'work',
+            ttl: 3.0,
+            maxTtl: 3.0,
+          };
+        }
+        npc.intent = 'idle';
+        npc.actionTimer = 0.6;
+      }
+      return;
+    }
+
+    // NOTE: NPCs do NOT scatter random roads while walking! Roads are created ONLY by connectTileToMainRoad when building a house.
+    const currentTile = this.getTile(Math.floor(npc.x), Math.floor(npc.y));
 
     // Effective protocol (local override or town-wide)
     const proto = !npc.localProtocol || npc.localProtocol === 'inherit' ? this.npcProtocol : npc.localProtocol;
 
-    // Guards, Knights & Adventurers proactively spot nearby enemies/rebels!
+    // Guards, Knights & Adventurers proactively spot nearby enemies/rebels/monsters!
     if (
       (npc.role === 'Penjaga' || npc.role === 'Ksatria' || npc.role === 'Petualang') &&
       npc.intent !== 'chase_enemy' &&
       this.enemies.length > 0 &&
       proto !== 'idle'
     ) {
-      const target = this.enemies.find((e) => !e.fleeing && Math.hypot(e.x - npc.x, e.y - npc.y) < 13);
+      const range = npc.role === 'Petualang' ? 28 : 13;
+      const target =
+        npc.role === 'Petualang'
+          ? this.enemies.find((e) => e.isMonster && !e.fleeing && Math.hypot(e.x - npc.x, e.y - npc.y) < range)
+            ?? this.enemies.find((e) => !e.fleeing && Math.hypot(e.x - npc.x, e.y - npc.y) < 14)
+          : this.enemies.find((e) => !e.isMonster && !e.fleeing && Math.hypot(e.x - npc.x, e.y - npc.y) < range)
+            ?? this.enemies.find((e) => !e.fleeing && Math.hypot(e.x - npc.x, e.y - npc.y) < range);
       if (target) {
         npc.intent = 'chase_enemy';
         npc.targetEnemyId = target.id;
-        npc.intentLabel = `Menghalau ${target.name}`;
+        npc.intentLabel = target.isMonster ? `Memburu ${target.name}` : `Menghalau ${target.name}`;
         npc.bubble = {
-          text: target.kind === 'rebel' ? 'Hentikan kudeta itu!' : 'Hei, jangan ganggu warga!',
+          text: target.kind === 'rebel'
+            ? 'Hentikan kudeta itu!'
+            : target.isMonster
+              ? `Monster ${target.name} terdeteksi!`
+              : 'Hei, jangan ganggu warga!',
           topic: 'guard',
           ttl: 3.0,
           maxTtl: 3.0,
@@ -2245,33 +3674,65 @@ export class KingdomEngine {
       } else {
         npc.targetX = enemy.x;
         npc.targetY = enemy.y;
-        if (Math.hypot(enemy.x - npc.x, enemy.y - npc.y) < 0.72) {
-          enemy.hp -= 1;
+        if (Math.hypot(enemy.x - npc.x, enemy.y - npc.y) < 1.35) {
+          const dmg = (npc.role === 'Petualang' || npc.role === 'Ksatria' ? 2 : 1) + ((npc.buffTimer ?? 0) > 0 ? 1 : 0);
+          enemy.hp -= dmg;
           enemy.hitFlash = 1;
           enemy.squash = 0.5;
           npc.squash = 0.35;
-          this.spawnBurst(enemy.x, enemy.y, '#e8d899', 6, 'spark', 2.2);
+          const pat = npc.magicPattern ?? generateMagicPattern(this.rng, npc.abilities[0]?.color ?? '#e07a5f', npc.role);
+          npc.magicPattern = pat;
+          npc.magicColor = pat.primaryColor;
+          npc.magicTimer = 2.1;
+          npc.magicLabel = enemy.isMonster ? 'Buru!' : 'Serang!';
+          this.spawnSpellBolt(npc.x, npc.y, enemy.x, enemy.y, pat);
+          npc.stats = npc.stats ?? createEmptyNpcStats();
+          npc.stats.spellsCast += 1;
+          this.spawnBurst(enemy.x, enemy.y, pat.primaryColor, 8, 'spark', 2.6);
           if (enemy.hp <= 0) {
-            this.coins += 3;
-            this.spawnFloatText(enemy.x, enemy.y - 0.2, '+3 Koin keamanan', '#ffe38a');
+            if (enemy.isMonster) {
+              npc.stats.monstersSlain += 1;
+              const coinLoot = 8 + Math.floor(this.rng() * 8);
+              this.coins += coinLoot;
+              npc.coins += 5;
+              const lootRoll = this.rng();
+              let extraText = '';
+              if (lootRoll < 0.3) { this.resources.gold += 1; extraText = ' · +1 Emas'; }
+              else if (lootRoll < 0.6) { this.resources.stone += 3; extraText = ' · +3 Batu'; }
+              else { this.resources.food += 3; extraText = ' · +3 Pangan'; }
+              this.spawnFloatText(enemy.x, enemy.y - 0.25, `+${coinLoot}c${extraText}`, '#ffd97d');
+              this.addChronicle('guard', `${npc.name.split(' ')[0]} mengalahkan monster ${enemy.name} (+${coinLoot}c${extraText}).`);
+              npc.bubble = { text: `Buruan berhasil! (+${coinLoot}c)`, topic: 'guard', ttl: 3.6, maxTtl: 3.6 };
+            } else {
+              npc.stats.enemiesRepelled += 1;
+              this.coins += 3;
+              this.spawnFloatText(enemy.x, enemy.y - 0.2, '+3 Koin keamanan', '#ffe38a');
+              this.addChronicle('guard', `Penjaga ${npc.name.split(' ')[0]} menghalau ${enemy.name}.`);
+              npc.bubble = { text: 'Aman! Desa kembali tenang.', topic: 'guard', ttl: 3.5, maxTtl: 3.5 };
+            }
+            this.checkNpcTitlePromotion(npc);
             this.pushMemory(npc, {
               id: `mem_g_${Date.now()}_${Math.floor(Math.random() * 999)}`,
               day: this.day,
               kind: 'patroli',
-              summary: `Berhasil menghalau ${enemy.name} dari desa.`,
+              summary: enemy.isMonster
+                ? `Berhasil mengalahkan monster ${enemy.name}.`
+                : `Berhasil menghalau ${enemy.name} dari desa.`,
               sentiment: 2,
             });
-            this.addChronicle('guard', `Penjaga ${npc.name.split(' ')[0]} menghalau ${enemy.name}.`);
             const idx = this.enemies.indexOf(enemy);
             if (idx >= 0) this.enemies.splice(idx, 1);
-            npc.bubble = { text: 'Aman! Desa kembali tenang.', topic: 'guard', ttl: 3.5, maxTtl: 3.5 };
-          } else {
+          } else if (!enemy.isMonster) {
             enemy.fleeing = true;
             enemy.bubble = { text: 'Ampun penjaga!', topic: 'mood', ttl: 2.5, maxTtl: 2.5 };
+          } else {
+            enemy.bubble = { text: 'Grrr!', topic: 'mood', ttl: 1.6, maxTtl: 1.6 };
           }
-          npc.targetEnemyId = null;
-          npc.intent = 'patrol';
-          npc.actionTimer = 1.0;
+          if (!enemy.isMonster || enemy.hp <= 0) {
+            npc.targetEnemyId = null;
+            npc.intent = 'patrol';
+          }
+          npc.actionTimer = 0.65;
           return;
         }
       }
@@ -2286,6 +3747,12 @@ export class KingdomEngine {
 
     const stormSlow =
       this.activeEvent?.kind === 'storm' && !npc.abilities.some((a) => a.id === 'weatherproof') ? 0.72 : 1;
+    const buffBoost = (npc.buffTimer ?? 0) > 0 ? 1.35 : 1;
+
+    // Stop walking completely while actively talking!
+    if ((npc.talkTimer ?? 0) > 0 && npc.intent !== 'chase_enemy') {
+      return;
+    }
 
     const dx = npc.targetX - npc.x;
     const dy = npc.targetY - npc.y;
@@ -2298,12 +3765,34 @@ export class KingdomEngine {
             : currentTile.roadType === 'npc_normal' ? 1.2
               : 1.1
         : currentTile.bridge ? 1.28 : 1;
-      const step = Math.min(dist, npc.speed * stormSlow * roadBoost * dt);
+      const step = Math.min(dist, npc.speed * stormSlow * buffBoost * roadBoost * dt);
       npc.x += (dx / dist) * step;
       npc.y += (dy / dist) * step;
       npc.facing = dx >= 0 ? 1 : -1;
       npc.walkPhase += dt * (7.5 + npc.speed * 1.5);
       return;
+    }
+
+    // Hold ceremonial formation while saluting or casting Grand City Barrier
+    if (npc.intent === 'salute_line' && (npc.saluteTimer ?? 0) > 0) return;
+    if (npc.intent === 'cast_grand_magic' && this.cityBarrier && this.cityBarrier.casterId === npc.id) {
+      npc.magicTimer = Math.max(npc.magicTimer ?? 0, 1.5);
+      return;
+    }
+
+    // Enter target building when reaching its doorway!
+    if (npc.intent === 'enter_building' && npc.targetBuildingId) {
+      const b = this.buildings.find((x) => x.id === npc.targetBuildingId);
+      if (b) {
+        npc.insideBuildingId = b.id;
+        npc.targetBuildingId = null;
+        npc.intent = 'shelter_indoor';
+        npc.intentLabel = `Di dalam ${b.name}`;
+        npc.actionTimer = 0.5;
+        return;
+      }
+      npc.targetBuildingId = null;
+      npc.intent = 'idle';
     }
 
     npc.actionTimer -= dt;
@@ -2444,8 +3933,18 @@ export class KingdomEngine {
           summary: `Mendirikan ${bp.baseName} (${tier === 'rich' ? 'kaya' : tier === 'normal' ? 'normal' : 'miskin'}).`,
           sentiment: 1,
         });
+        // Automatically connect the new NPC house to the player's main road via BFS!
+        const roadTier: RoadType =
+          tier === 'rich' ? 'npc_rich' : tier === 'normal' ? 'npc_normal' : 'npc_poor';
+        const roadTilesLaid = this.connectTileToMainRoad(tile.x, tile.y, roadTier);
+        npc.stats = npc.stats ?? createEmptyNpcStats();
+        npc.stats.buildingsBuilt += 1;
+        this.checkNpcTitlePromotion(npc);
         this.spawnBurst(tile.x + 0.5, tile.y + 0.4, bp.roofColor, 10);
-        this.addChronicle('npc', `${npc.name.split(' ')[0]} mendirikan ${bp.baseName} di (${tile.x}, ${tile.y}).`);
+        this.addChronicle(
+          'npc',
+          `${npc.name.split(' ')[0]} mendirikan ${bp.baseName} di (${tile.x}, ${tile.y})${roadTilesLaid > 0 ? ` beserta ${roadTilesLaid} jalan penghubung.` : '.'}`,
+        );
       }
       npc.buildCooldown = 52 + this.rng() * 28;
       npc.intent = 'idle';
@@ -2486,6 +3985,9 @@ export class KingdomEngine {
         let amount = 1 + (this.rng() < 0.35 * speedBonus ? 1 : 0);
         if (res === 'food' && npc.abilities.some((a) => a.id === 'green_thumb')) amount += 1;
         npc.bag[res] += amount;
+        npc.stats = npc.stats ?? createEmptyNpcStats();
+        npc.stats.resourcesGathered += amount;
+        this.checkNpcTitlePromotion(npc);
         if (tile.prop === 'rock' && npc.abilities.some((a) => a.id === 'golden_eye') && this.rng() < 0.28) {
           npc.bag.gold += 1;
         }
@@ -2508,31 +4010,47 @@ export class KingdomEngine {
     if (npc.intent === 'haul_sell') {
       const marketBonus = this.buildings.some((b) => b.kind === 'market') ? 1.08 : 1;
       const tongueBonus = npc.abilities.some((a) => a.id === 'merchant_tongue') ? 1.22 : 1;
+      const taxRate = this.getNpcTaxRate();
       let earned = 0;
       let soldDesc = '';
+      let priceNotice = '';
       for (const k of ['wood', 'stone', 'food', 'gold'] as ResourceKey[]) {
         const qty = npc.bag[k];
         if (qty <= 0) continue;
         const m = this.market[k];
+        const prevP = m.price;
         const val = Math.max(1, Math.round(m.price * marketBonus * tongueBonus * qty));
         earned += val;
-        this.resources[k] += qty;
-        m.supply = Math.min(180, m.supply + qty * 0.9);
+        // Goods harvested by NPCs go into the DYNAMIC MARKET (NOT gifted free to player stockpile!)
+        // Player buys from market while collecting TAX on every NPC trade.
+        m.supply = Math.min(200, m.supply + qty * 1.65);
         this.recalcPrice(m);
+        if (m.price < prevP - 0.05) {
+          priceNotice = ` Harga ${m.name} turun jadi ${m.price.toFixed(1)}c!`;
+        }
         soldDesc = `${qty} ${m.name}`;
         npc.bag[k] = 0;
       }
       if (earned > 0) {
-        const tax = Math.max(1, Math.floor(earned * 0.55));
+        const tax = Math.max(1, Math.round(earned * taxRate));
         this.coins += tax;
-        npc.coins += earned - tax;
+        this.totalTaxCollected += tax;
+        npc.coins += Math.max(1, earned - tax);
         npc.tradesCount += 1;
+        npc.stats = npc.stats ?? createEmptyNpcStats();
+        npc.stats.tradesDone += 1;
+        this.checkNpcTitlePromotion(npc);
         npc.happiness = Math.min(100, npc.happiness + 4);
-        npc.bubble = { text: `Jual ${soldDesc} (+${earned} koin)!`, topic: 'trade', ttl: 3.8, maxTtl: 3.8 };
-        npc.recentThought = `Berhasil menjual ${soldDesc} sesuai harga pasar.`;
-        this.spawnFloatText(npc.x, npc.y - 0.3, `+${tax} Koin pajak`, '#ffe38a');
+        npc.bubble = {
+          text: `Jual ${soldDesc} (${earned}c, pajak ${tax}c).${priceNotice}`,
+          topic: 'trade',
+          ttl: 4.4,
+          maxTtl: 4.4,
+        };
+        npc.recentThought = `Menjual ${soldDesc} ke pasar dinamis & membayar pajak ${tax} koin.${priceNotice}`;
+        this.spawnFloatText(npc.x, npc.y - 0.3, `+${tax}c Pajak (${Math.round(taxRate * 100)}%)`, '#ffe38a');
 
-        const peer = this.npcs.find((other) => other.id !== npc.id && Math.hypot(other.x - npc.x, other.y - npc.y) < 3.5);
+        const peer = this.npcs.find((other) => other.id !== npc.id && !other.insideBuildingId && Math.hypot(other.x - npc.x, other.y - npc.y) < 3.5);
         if (peer) {
           this.pushMemory(npc, {
             id: `mem_tr_${Date.now()}_${Math.floor(Math.random() * 999)}`,
@@ -2540,7 +4058,7 @@ export class KingdomEngine {
             kind: 'dagang',
             subjectId: peer.id,
             subjectName: peer.name,
-            summary: `Menjual ${soldDesc} di dekat ${peer.name} (${earned} koin).`,
+            summary: `Menjual ${soldDesc} ke pasar (${earned}c, pajak ${tax}c).${priceNotice}`,
             sentiment: 1,
           });
           this.updateRelationship(npc, peer, 5, 'Dagang pasar');
@@ -2559,6 +4077,14 @@ export class KingdomEngine {
         other.bubble = { text: dlg.listenerLine, topic: 'chat', ttl: 4.8, maxTtl: 4.8 };
         npc.facing = other.x >= npc.x ? 1 : -1;
         other.facing = npc.x >= other.x ? 1 : -1;
+        npc.talkTimer = 3.4;
+        other.talkTimer = 3.4;
+        npc.stats = npc.stats ?? createEmptyNpcStats();
+        other.stats = other.stats ?? createEmptyNpcStats();
+        npc.stats.socialChats += 1;
+        other.stats.socialChats += 1;
+        this.checkNpcTitlePromotion(npc);
+        this.checkNpcTitlePromotion(other);
         npc.squash = 0.25;
         other.squash = 0.25;
         const aAb = npc.abilities[0];
@@ -2768,18 +4294,56 @@ export class KingdomEngine {
       }
     }
 
-    // Market-demand-driven gathering
-    const hottest = this.getHottestResource();
-    const wantRes: ResourceKey =
-      this.rng() < 0.52
-        ? hottest.key
-        : npc.role === 'Penebang'
-          ? 'wood'
-          : npc.role === 'Penambang'
-            ? (this.rng() < 0.45 ? 'gold' : 'stone')
-            : npc.role === 'Petani'
-              ? 'food'
-              : hottest.key;
+    // NPC enters homes/inns/bathhouses to rest & heal HP when tired, injured, or late at night!
+    const isNightNow = this.dayTime < 0.18 || this.dayTime > 0.85;
+    if ((npc.energy < 30 || (npc.hp !== undefined && npc.maxHp !== undefined && npc.hp < npc.maxHp * 0.7) || (isNightNow && this.rng() < 0.25)) && !npc.isVisitor) {
+      const shelter = this.findShelterBuilding(npc);
+      if (shelter) {
+        this.sendNpcToEnterBuilding(npc, shelter, 6 + this.rng() * 5, `Masuk ${shelter.name} (istirahat)`);
+        return;
+      }
+    }
+
+    // Autonomous NPC Market AI: buy food when hungry & holding coins (raises demand & yields kingdom tax!)
+    if (npc.energy < 52 && npc.coins >= Math.ceil(this.market.food.price) && this.rng() < 0.32) {
+      const fm = this.market.food;
+      const buyCost = Math.max(1, Math.round(fm.price));
+      if (npc.coins >= buyCost && fm.supply > 6) {
+        npc.coins -= buyCost;
+        const tax = Math.max(1, Math.round(buyCost * this.getNpcTaxRate()));
+        this.coins += tax;
+        this.totalTaxCollected += tax;
+        fm.supply = Math.max(4, fm.supply - 1.2);
+        fm.demand = Math.min(150, fm.demand + 1.4);
+        this.recalcPrice(fm);
+        npc.energy = Math.min(100, npc.energy + 35);
+        npc.happiness = Math.min(100, npc.happiness + 6);
+        npc.bubble = {
+          text: `Beli pangan ${buyCost}c di pasar (pajak ${tax}c).`,
+          topic: 'trade',
+          ttl: 3.8,
+          maxTtl: 3.8,
+        };
+      }
+    }
+
+    // Autonomous Dynamic Economy AI: pick the most profitable resource relative to basePrice (avoid flooded cheap ones!)
+    const keys: ResourceKey[] = ['wood', 'stone', 'food', 'gold'];
+    const sortedByProfit = [...keys].sort(
+      (a, b) => (this.market[b].price / this.market[b].basePrice) - (this.market[a].price / this.market[a].basePrice),
+    );
+    const bestRes = sortedByProfit[0];
+    const rolePreferred: ResourceKey =
+      npc.role === 'Penebang'
+        ? 'wood'
+        : npc.role === 'Penambang'
+          ? (this.rng() < 0.45 ? 'gold' : 'stone')
+          : npc.role === 'Petani'
+            ? 'food'
+            : bestRes;
+    const prefRatio = this.market[rolePreferred].price / this.market[rolePreferred].basePrice;
+    const wantRes: ResourceKey = prefRatio < 0.72 || this.rng() < 0.58 ? bestRes : rolePreferred;
+    const switchedAway = prefRatio < 0.72 && wantRes !== rolePreferred;
 
     const searchRadius = npc.abilities.some((a) => a.id === 'curious_mind') ? 14 : 10;
     const found = this.findNearestResourceTile(npc.x, npc.y, wantRes, searchRadius);
@@ -2789,7 +4353,17 @@ export class KingdomEngine {
       npc.targetX = found.x + 0.5;
       npc.targetY = found.y + 0.62;
       npc.intentLabel = `Mencari ${RESOURCE_LABELS[wantRes]}`;
-      npc.recentThought = `Harga ${RESOURCE_LABELS[wantRes]} menarik, saatnya memanen.`;
+      npc.recentThought = switchedAway
+        ? `Harga ${RESOURCE_LABELS[rolePreferred]} turun, beralih ke ${RESOURCE_LABELS[wantRes]}!`
+        : `Harga ${RESOURCE_LABELS[wantRes]} (${this.market[wantRes].price.toFixed(1)}c) menguntungkan!`;
+      if (switchedAway && !npc.bubble && this.rng() < 0.45) {
+        npc.bubble = {
+          text: `${RESOURCE_LABELS[rolePreferred]} lagi murah, aku cari ${RESOURCE_LABELS[wantRes]}!`,
+          topic: 'trade',
+          ttl: 3.8,
+          maxTtl: 3.8,
+        };
+      }
       npc.actionTimer = 0.7;
       return;
     }
@@ -2905,6 +4479,13 @@ export class KingdomEngine {
       happiness: Math.round(this.happiness),
       loyalty: Math.round(this.loyalty),
       piety: Math.round(this.piety),
+      government: this.government,
+      taxLevel: this.taxLevel,
+      curfewActive: this.curfewActive,
+      darknessOverlay: this.darknessOverlay,
+      cityBarrier: this.cityBarrier ? { ...this.cityBarrier } : null,
+      heroCount: this.npcs.filter((n) => n.titleTier === 'hero' || n.titleTier === 'legend').length,
+      pendingDilemma: this.pendingDilemma,
       population: this.npcs.filter((n) => !n.isVisitor).length,
       housingCap: this.getHousingCap(),
       activeToolMode: this.activeToolMode,
@@ -2912,9 +4493,11 @@ export class KingdomEngine {
       activeBuildKind: this.activeBuildKind,
       buildRotation: this.buildRotation,
       npcProtocol: this.npcProtocol,
-      enemyCount: this.enemies.length,
+      enemyCount: this.enemies.filter((e) => !e.isMonster).length,
+      monsterCount: this.enemies.filter((e) => e.isMonster).length,
       merchantCount: this.npcs.filter((n) => n.isVisitor).length,
       guardCount: this.npcs.filter((n) => n.role === 'Penjaga' || n.role === 'Ksatria').length,
+      adventurerCount: this.npcs.filter((n) => n.role === 'Petualang').length,
       blueprints: this.blueprints,
       tools: [...this.tools],
       market: {
@@ -2926,6 +4509,10 @@ export class KingdomEngine {
       activeEvent: this.activeEvent ? { ...this.activeEvent } : null,
       nextEventIn: Math.max(0, Math.ceil(this.nextEventIn)),
       selectedNpc: selNpc ? { ...selNpc, memories: [...selNpc.memories], relationships: { ...selNpc.relationships }, bag: { ...selNpc.bag } } : null,
+      npcDeathCount: this.npcDeathCount,
+      indoorNpcCount: this.npcs.filter((n) => Boolean(n.insideBuildingId)).length,
+      npcTaxRate: Math.round(this.getNpcTaxRate() * 100),
+      totalTaxCollected: Math.floor(this.totalTaxCollected),
       npcList: this.npcs.map((n) => ({
         id: n.id,
         name: n.name,
@@ -2938,6 +4525,14 @@ export class KingdomEngine {
         isVisitor: n.isVisitor,
         assignedJob: n.assignedJob ?? 'auto',
         wealthTier: getWealthTier(n.coins),
+        title: n.title,
+        titleTier: n.titleTier ?? 'none',
+        titleColor: n.titleColor,
+        hasBuff: (n.buffTimer ?? 0) > 0,
+        magicPatternLabel: n.magicPattern?.label,
+        hp: n.hp ?? getRoleMaxHp(n.role),
+        maxHp: n.maxHp ?? getRoleMaxHp(n.role),
+        insideBuilding: Boolean(n.insideBuildingId),
       })),
       courtNpcList: this.courtNpcs.map((n) => ({
         id: n.id,

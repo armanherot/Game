@@ -33,6 +33,9 @@ export default function App() {
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
   const drawerRef = useRef<ActiveDrawer>('none');
   drawerRef.current = drawer;
+  const [uiHidden, setUiHidden] = useState(false);
+  const uiHiddenRef = useRef(false);
+  uiHiddenRef.current = uiHidden;
 
   const [loading, setLoading] = useState<{
     active: boolean;
@@ -339,7 +342,9 @@ export default function App() {
 
     const handleBackPress = () => {
       if (engine.mode === 'TITLE_MENU') return;
-      if (drawerRef.current !== 'none') {
+      if (uiHiddenRef.current) {
+        setUiHidden(false);
+      } else if (drawerRef.current !== 'none') {
         setDrawer('none');
       } else if (engine.viewMode === 'palace') {
         engine.exitPalace();
@@ -374,6 +379,7 @@ export default function App() {
         else if (k === 'x') engine.setToolMode('demolish');
         else if (k === 'm') setDrawer((d) => (d === 'market' ? 'none' : 'market'));
         else if (k === 'c') engine.centerCamera();
+        else if (k === 'h') setUiHidden((v) => !v);
       }
     };
 
@@ -513,6 +519,8 @@ export default function App() {
           engine={engine}
           drawer={drawer}
           setDrawer={setDrawer}
+          uiHidden={uiHidden}
+          onToggleUiHidden={() => setUiHidden((v) => !v)}
           onNewWorld={(seed) => runStagedLoad('new', seed)}
         />
       )}

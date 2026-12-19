@@ -7,14 +7,20 @@ import {
   EnemyEntity,
   EnemyKind,
   EventKind,
+  GovernmentType,
+  MagicPattern,
+  MagicPatternStyle,
   MarketItem,
   MemoryEntry,
   NpcAbility,
   NpcEntity,
   NpcRole,
+  NpcStats,
+  NpcTitleTier,
   ProceduralTool,
   Rarity,
   ResourceKey,
+  SpellProjectileStyle,
   TileData,
   TileProp,
   WorldEvent,
@@ -827,6 +833,105 @@ export function getWealthTier(coins: number): 'poor' | 'normal' | 'rich' {
   return 'poor';
 }
 
+const MAGIC_STYLES: MagicPatternStyle[] = ['star', 'polygon', 'spiral', 'petals', 'runic', 'orbit_shards'];
+const PROJ_STYLES: SpellProjectileStyle[] = ['orb', 'bolt', 'crescent', 'ring_wave', 'shard'];
+const MAGIC_SECONDARY_PALETTE = ['#ffffff', '#ffe999', '#9cf6ff', '#f7b3ff', '#b5ffbe', '#ffbe9c'];
+
+const MAGIC_PATTERN_LABELS: Record<MagicPatternStyle, string> = {
+  star: 'Bintang',
+  polygon: 'Segi',
+  spiral: 'Spiral',
+  petals: 'Kelopak',
+  runic: 'Rune',
+  orbit_shards: 'Pecahan',
+};
+
+export function createEmptyNpcStats(): NpcStats {
+  return {
+    monstersSlain: 0,
+    enemiesRepelled: 0,
+    tradesDone: 0,
+    resourcesGathered: 0,
+    buildingsBuilt: 0,
+    spellsCast: 0,
+    socialChats: 0,
+    prayersDone: 0,
+  };
+}
+
+export function generateMagicPattern(rng: () => number, primaryColor: string, role?: NpcRole): MagicPattern {
+  const style = pick(rng, MAGIC_STYLES);
+  const projectileStyle =
+    role === 'Pendeta' ? 'ring_wave'
+      : role === 'Petualang' ? pick(rng, ['crescent', 'bolt', 'shard'] as SpellProjectileStyle[])
+        : role === 'Ksatria' || role === 'Penjaga' ? pick(rng, ['crescent', 'ring_wave'] as SpellProjectileStyle[])
+          : pick(rng, PROJ_STYLES);
+  const sides = Math.floor(randRange(rng, 3, 9));
+  const rings = Math.floor(randRange(rng, 1, 4));
+  const spokeCount = Math.floor(randRange(rng, 4, 13));
+  const spinDir: 1 | -1 = rng() < 0.5 ? 1 : -1;
+  const pulseSpeed = +(randRange(rng, 2.1, 4.8)).toFixed(2);
+  const secondaryColor = pick(rng, MAGIC_SECONDARY_PALETTE);
+  return {
+    seed: Math.floor(rng() * 1e6),
+    style,
+    sides,
+    rings,
+    spokeCount,
+    spinDir,
+    pulseSpeed,
+    primaryColor,
+    secondaryColor,
+    projectileStyle,
+    label: `${MAGIC_PATTERN_LABELS[style]} ${sides}`,
+  };
+}
+
+export function computeNpcTitle(npc: NpcEntity): { title: string; tier: NpcTitleTier; color: string } | null {
+  const st = npc.stats;
+  if (!st) return null;
+
+  if (st.monstersSlain >= 3) {
+    return { title: 'Pahlawan Kota', tier: 'legend', color: '#f5b82e' };
+  }
+  if (st.spellsCast >= 5 || (npc.role === 'Pendeta' && st.prayersDone >= 3)) {
+    return { title: 'Penyihir Agung', tier: 'legend', color: '#a878ff' };
+  }
+  if (st.monstersSlain >= 1) {
+    return { title: 'Pembasmi Monster', tier: 'hero', color: '#e66c40' };
+  }
+  if (st.enemiesRepelled >= 2) {
+    return { title: 'Perisai Takhta', tier: 'hero', color: '#4d92cc' };
+  }
+  if (st.tradesDone >= 5 || npc.tradesCount >= 5) {
+    return { title: 'Saudagar Agung', tier: 'hero', color: '#d49a24' };
+  }
+  if (st.buildingsBuilt >= 2) {
+    return { title: 'Arsitek Rakyat', tier: 'hero', color: '#7a9e43' };
+  }
+  if (st.resourcesGathered >= 8) {
+    return { title: 'Pekerja Teladan', tier: 'notable', color: '#8f6b40' };
+  }
+  if (st.tradesDone >= 2 || npc.tradesCount >= 2 || npc.coins >= 85) {
+    return { title: 'Pedagang Ulung', tier: 'notable', color: '#c48f23' };
+  }
+  if (st.socialChats >= 3) {
+    return { title: 'Juru Bicara', tier: 'notable', color: '#b8688c' };
+  }
+  if (st.enemiesRepelled >= 1) {
+    return { title: 'Penjaga Pemberani', tier: 'notable', color: '#4e78a6' };
+  }
+  return null;
+}
+
+export function getRoleMaxHp(role: NpcRole): number {
+  if (role === 'Ksatria') return 18;
+  if (role === 'Penjaga' || role === 'Petualang') return 14;
+  if (role === 'Putri') return 16;
+  if (role === 'Pendeta') return 11;
+  return 10;
+}
+
 export function createProceduralNpc(
   rng: () => number,
   x: number,
@@ -937,6 +1042,16 @@ export function createProceduralNpc(
                 : role === 'Petualang' ? 'Penasaran ada reruntuhan apa di ujung peta!'
                   : 'Hari yang cerah untuk membangun kerajaan.',
     tradesCount: 0,
+    magicPattern: generateMagicPattern(rng, abilities[0]?.color ?? rc.tunic, role),
+    stats: createEmptyNpcStats(),
+    talkTimer: 0,
+    buffTimer: 0,
+    saluteTimer: 0,
+    hp: getRoleMaxHp(role),
+    maxHp: getRoleMaxHp(role),
+    insideBuildingId: null,
+    insideTimer: 0,
+    attackedCooldown: 0,
   };
 }
 
@@ -961,40 +1076,46 @@ export function createRoyalCourt(rng: () => number, day = 1): NpcEntity[] {
 export function createLowThreatEnemy(rng: () => number, x: number, y: number, forcedKind?: EnemyKind): EnemyEntity {
   const kinds: EnemyKind[] = ['slime', 'goblin', 'thief'];
   const kind = forcedKind ?? pick(rng, kinds);
-  const spec = {
-    slime: { name: 'Slime Rimba', hp: 2, speed: 0.72, color: '#58b35e' },
-    goblin: { name: 'Goblin Kerdil', hp: 3, speed: 0.95, color: '#7a9e43' },
-    thief: { name: 'Pencuri Receh', hp: 2, speed: 1.05, color: '#6b4c5e' },
-    rebel: { name: 'Pemberontak', hp: 3, speed: 0.95, color: '#a83a32' },
-  }[kind];
+  const spec: Record<EnemyKind, { name: string; hp: number; speed: number; color: string; isMonster: boolean; line: string }> = {
+    slime: { name: 'Slime Rimba', hp: 2, speed: 0.72, color: '#4cb057', isMonster: true, line: 'Bloop... menjauhi obor!' },
+    goblin: { name: 'Goblin Gua', hp: 3, speed: 0.95, color: '#7a9e43', isMonster: true, line: 'Hihi, hutan ini milik kami!' },
+    thief: { name: 'Pencuri Receh', hp: 2, speed: 1.05, color: '#6b4c5e', isMonster: false, line: 'Cuma mau intip stok!' },
+    rebel: { name: 'Pemberontak', hp: 3, speed: 0.95, color: '#a83a32', isMonster: false, line: 'Gulingkan takhta yang lalim!' },
+    wolf: { name: 'Serigala Malam', hp: 4, speed: 1.25, color: '#4e5563', isMonster: true, line: 'Auuu... bau petualang!' },
+    golem: { name: 'Golem Batu', hp: 6, speed: 0.56, color: '#6d757a', isMonster: true, line: 'Grrum... tanah bergetar.' },
+    wraith: { name: 'Roh Bayangan', hp: 3, speed: 1.12, color: '#5c4d8f', isMonster: true, line: 'Kegelapan memanggil...' },
+  };
+  const s = spec[kind];
   return {
     id: `enm_${Math.floor(rng() * 1e9).toString(36)}`,
-    name: spec.name,
+    name: s.name,
     kind,
+    isMonster: s.isMonster,
     x,
     y,
     targetX: x,
     targetY: y,
-    hp: spec.hp,
-    maxHp: spec.hp,
-    speed: spec.speed,
-    color: spec.color,
+    hp: s.hp,
+    maxHp: s.hp,
+    speed: s.speed,
+    color: s.color,
     hitFlash: 0,
     squash: 0,
     bobPhase: rng() * Math.PI * 2,
     actionCooldown: 2,
     fleeing: false,
     bubble: {
-      text:
-        kind === 'rebel' ? 'Turunkan pajak! Hidup perlawanan!'
-          : kind === 'slime' ? 'Bloop... ada buah?'
-            : kind === 'thief' ? 'Cuma mau intip stok!'
-              : 'Hihi, numpang lewat!',
+      text: s.line,
       topic: 'mood',
       ttl: 4.0,
       maxTtl: 4.0,
     },
   };
+}
+
+export function createWildMonster(rng: () => number, x: number, y: number): EnemyEntity {
+  const pool: EnemyKind[] = ['slime', 'goblin', 'wolf', 'wolf', 'golem', 'wraith'];
+  return createLowThreatEnemy(rng, x, y, pick(rng, pool));
 }
 
 export function relationshipLabel(score: number): string {
@@ -1034,6 +1155,8 @@ export function generateProceduralEvent(
   day: number,
   market: Record<ResourceKey, MarketItem>,
   loyalty = 75,
+  government: GovernmentType = 'democracy',
+  forcedKind?: EventKind,
 ): WorldEvent {
   const resKeys: ResourceKey[] = ['wood', 'stone', 'food', 'gold'];
   const resNames: Record<ResourceKey, string> = {
@@ -1046,18 +1169,86 @@ export function generateProceduralEvent(
   const kinds: EventKind[] = [
     'caravan', 'harvest', 'meteor', 'storm', 'festival',
     'gold_rush', 'drought', 'wanderer', 'merchant_visit',
-    'pest_raid', 'sacred_blessing',
+    'pest_raid', 'sacred_blessing', 'heroic_awakening', 'city_barrier',
+    'dark_eclipse', 'dark_plague', 'dark_ritual',
   ];
-  // Coup attempt only enters pool when loyalty is below 72 (or small chance)!
-  if (loyalty < 72 || rng() < 0.08) {
-    kinds.push('coup_attempt');
+  // Dark political events occur more often under authoritarian rule or low loyalty
+  if (government === 'authoritarian' || loyalty < 70 || rng() < 0.2) {
+    kinds.push('coup_attempt', 'dark_execution', 'dark_riot');
   }
-  const kind = pick(rng, kinds);
+  const kind = forcedKind ?? pick(rng, kinds);
 
   const id = `evt_${day}_${Math.floor(rng() * 1e6).toString(36)}`;
   const caravanTitles = ['Kafilah Pesisir', 'Rombongan Saudagar', 'Kapal Dagang Utara', 'Ekspedisi Emas'];
 
   switch (kind) {
+    case 'heroic_awakening':
+      return {
+        id, kind, day, duration: 36, remaining: 36,
+        title: 'Kebangkitan Pahlawan!',
+        description: 'Seorang warga terpilih memancarkan aura heroik & dianugerahi gelar mulia! Semangat & produksi seluruh kota melonjak.',
+        weather: 'golden',
+        accentColor: '#e5a922',
+      };
+    case 'city_barrier':
+      return {
+        id, kind, day, duration: 34, remaining: 34,
+        title: 'Sihir Agung Pelindung Kota',
+        description: 'Lingkaran sihir raksasa melingkupi seluruh kota & istana! Semua monster tertahan di luar dan seluruh warga mendapat buff.',
+        weather: 'golden',
+        accentColor: '#48cae4',
+      };
+    case 'dark_eclipse':
+      return {
+        id, kind, day, duration: 36, remaining: 36,
+        title: 'Gerhana Gelap Gulita',
+        description: 'Langit tertutup bayangan pekat! Jarak pandang menyempit, hanya obor & lentera yang menembus gelap.',
+        weather: 'eclipse',
+        accentColor: '#7b4fa8',
+        isDark: true,
+      };
+    case 'dark_execution':
+      return {
+        id, kind, day, duration: 28, remaining: 28,
+        title: 'Sidang Pemenggalan Publik',
+        description: 'Seorang warga dituduh berkhianat melawan takhta. Putuskan hukuman di panel Titah: penggal atau ampuni!',
+        weather: 'blood_moon',
+        accentColor: '#9e2626',
+        isDark: true,
+      };
+    case 'dark_plague':
+      return {
+        id, kind, day, duration: 34, remaining: 34,
+        title: 'Wabah Bayangan',
+        description: 'Kabut suram melemahkan warga & menguras pangan. Harga Pangan melonjak sampai Pendeta & tabib menenangkan.',
+        affectedResource: 'food',
+        demandDelta: 24,
+        priceMultiplier: 1.55,
+        weather: 'fog',
+        accentColor: '#566957',
+        isDark: true,
+      };
+    case 'dark_riot':
+      return {
+        id, kind, day, duration: 30, remaining: 30,
+        title: 'Kerusuhan Malam',
+        description: 'Sekelompok agitator memicu kekacauan di pinggiran desa di bawah bulan merah!',
+        weather: 'blood_moon',
+        accentColor: '#b02e2e',
+        isDark: true,
+      };
+    case 'dark_ritual':
+      return {
+        id, kind, day, duration: 30, remaining: 30,
+        title: 'Ritual Terlarang',
+        description: 'Lingkaran sihir gelap muncul di luar desa. Biarkan demi harta & emas, atau hentikan demi kesucian!',
+        affectedResource: 'gold',
+        demandDelta: 18,
+        priceMultiplier: 1.45,
+        weather: 'eclipse',
+        accentColor: '#6d358c',
+        isDark: true,
+      };
     case 'sacred_blessing':
       return {
         id, kind, day, duration: 38, remaining: 38,
@@ -1073,9 +1264,10 @@ export function generateProceduralEvent(
       return {
         id, kind, day, duration: 32, remaining: 32,
         title: 'Percobaan Kudeta!',
-        description: 'Segelintir pemberontak muncul di perbatasan. Ksatria & Penjaga siap meredamnya, atau beri sedekah dari Istana!',
-        weather: 'dust',
+        description: 'Pemberontak mencoba menggulingkan takhta! Tentukan langkahmu: tumpas, bayar damai, atau mundur ke demokrasi.',
+        weather: 'blood_moon',
         accentColor: '#a63a33',
+        isDark: true,
       };
     case 'caravan': {
       const surge = +(1.45 + rng() * 0.4).toFixed(2);
@@ -1268,25 +1460,45 @@ export function buildSocialDialogue(
     };
   }
 
-  const priceTag = Math.round(hottestResource.price);
+  const priceTag = hottestResource.price.toFixed(1);
+  const marketDelta = hottestResource.price - hottestResource.prevPrice;
+  const trendWord = marketDelta < -0.05 ? 'turun' : marketDelta > 0.05 ? 'naik' : 'stabil';
   const marketLines = [
     {
-      s: `Dengar? ${hottestResource.name} lagi tembus ${priceTag} koin!`,
-      l: `Pantas banyak warga sibuk ke pasar!`,
-      sum: `Berbagi kabar harga ${hottestResource.name} (${priceTag} koin).`,
+      s: `Dengar? Harga ${hottestResource.name} sekarang ${priceTag} koin, lagi ${trendWord}!`,
+      l: `Pantas banyak warga sibuk jual-beli di pasar!`,
+      sum: `Membahas harga ${hottestResource.name} (${priceTag} koin, ${trendWord}).`,
       sent: 1,
     },
     {
-      s: `Hebat ya, warga kaya sudah mulai bangun rumah mewah!`,
-      l: `Iya, jalanan batu mereka juga rapi sekali.`,
-      sum: `Membahas rumah mewah warga kaya.`,
+      s: `Kalau terlalu banyak yang menambang batu, harga batu ikut anjlok!`,
+      l: `Betul, lebih untung cari barang yang stoknya lagi tipis.`,
+      sum: `Berdiskusi soal turunnya harga karena pasokan menumpuk.`,
       sent: 1,
     },
     {
-      s: `Menurutmu harga ${hottestResource.name} kemahalan?`,
-      l: `Kalau stok kurang, ya wajar naik!`,
-      sum: `Berdebat ringan tentang harga ${hottestResource.name}.`,
-      sent: rng() < 0.45 ? -1 : 1,
+      s: `Tadi aku jual hasil panen ke pasar dan bayar pajak ke kas kerajaan.`,
+      l: `Baguslah, kerajaan juga punya bangunan sendiri yang hasilnya penuh.`,
+      sum: `Membicarakan pajak perdagangan NPC di pasar dinamis.`,
+      sent: 1,
+    },
+    {
+      s: `Aku mau beli pangan di pasar dulu sebelum harganya naik lagi!`,
+      l: `Cepat sana, kafilah baru datang membuat permintaan ramai.`,
+      sum: `Berencana membeli kebutuhan di pasar dinamis.`,
+      sent: 1,
+    },
+    {
+      s: `Menurutmu harga ${hottestResource.name} (${priceTag}c) kemahalan?`,
+      l: `Kalau stok kurang, ya wajar naik! Itulah hukum pasar.`,
+      sum: `Berdebat ringan tentang fluktuasi harga ${hottestResource.name}.`,
+      sent: rng() < 0.4 ? -1 : 1,
+    },
+    {
+      s: `Hati-hati di luar desa, monster kuat bisa menyerang warga!`,
+      l: `Iya, kalau gelap atau bahaya sebaiknya segera masuk ke gedung.`,
+      sum: `Saling mengingatkan soal bahaya monster & perlindungan gedung.`,
+      sent: 0,
     },
   ];
   const pickLine = pick(rng, marketLines);
@@ -1294,7 +1506,7 @@ export function buildSocialDialogue(
     speakerLine: pickLine.s,
     listenerLine: pickLine.l,
     sentiment: pickLine.sent,
-    topic: pickLine.sent < 0 ? 'perselisihan' : 'ngobrol',
+    topic: pickLine.sent < 0 ? 'perselisihan' : 'dagang',
     summary: pickLine.sum,
   };
 }
